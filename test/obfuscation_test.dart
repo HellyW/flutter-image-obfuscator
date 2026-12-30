@@ -168,6 +168,7 @@ void main() {
       (33, 17),
       (64, 48),
       (100, 37),
+      (256, 192),
     ];
     const optionSets = [
       ObfuscationOptions(),
@@ -182,6 +183,12 @@ void main() {
     for (final algorithm in ObfuscationAlgorithm.values) {
       test(algorithm.displayName, () {
         for (final (w, h) in sizes) {
+          // Robust needs a minimum size for its frame header and
+          // changes dimensions; dedicated tests cover it.
+          if (algorithm == ObfuscationAlgorithm.robust &&
+              (w < 192 || h < 144)) {
+            continue;
+          }
           for (final options in optionSets) {
             final src = makeImage(w, h);
             final enc = processPixels(
@@ -214,6 +221,11 @@ void main() {
                   reason: '${algorithm.name} ${w}x$h row $j',
                 );
               }
+            } else if (algorithm == ObfuscationAlgorithm.robust) {
+              expect(enc.width, greaterThan(w));
+              expect(dec.width, w);
+              expect(dec.height, h);
+              expect(dec.rgba, src.rgba, reason: '${algorithm.name} ${w}x$h');
             } else {
               expect(enc.width, w);
               expect(enc.height, h);
@@ -250,6 +262,8 @@ void main() {
     test('encryption actually changes pixels (not identity)', () {
       final src = makeImage(16, 16);
       for (final algorithm in ObfuscationAlgorithm.values) {
+        if (algorithm == ObfuscationAlgorithm.robust) continue; // min size
+
         final enc = processPixels(
           src,
           algorithm,
@@ -285,7 +299,12 @@ void main() {
     test('wrong key does not crash and does not restore', () {
       final src = makeImage(20, 14);
       for (final algorithm in ObfuscationAlgorithm.values) {
-        if (algorithm == ObfuscationAlgorithm.tomato) continue;
+        // Tomato has no key; robust restores without the key by
+        // design (parameters travel in the frame).
+        if (algorithm == ObfuscationAlgorithm.tomato ||
+            algorithm == ObfuscationAlgorithm.robust) {
+          continue;
+        }
         final enc = processPixels(
           src,
           algorithm,
@@ -321,6 +340,8 @@ void main() {
       }
       final src = PixelImage(rgba: rgba, width: 4, height: 3);
       for (final algorithm in ObfuscationAlgorithm.values) {
+        // Robust flattens alpha on white (JPEG forwarding has none).
+        if (algorithm == ObfuscationAlgorithm.robust) continue;
         final enc = processPixels(
           src,
           algorithm,

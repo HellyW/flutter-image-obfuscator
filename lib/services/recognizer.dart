@@ -40,6 +40,7 @@ class RecognitionCandidate {
     required this.algorithm,
     required this.options,
     this.fromUser = false,
+    this.paramLabelOverride,
   });
 
   final ObfuscationAlgorithm algorithm;
@@ -50,12 +51,18 @@ class RecognitionCandidate {
   /// actually uses are more likely than generic defaults.
   final bool fromUser;
 
-  String get paramLabel => switch (algorithm.keyKind) {
-    KeyKind.none => '次数 ×${options.tomatoTimes}',
-    KeyKind.logisticDecimal => '密钥 ${options.logisticKey}',
-    KeyKind.string =>
-      options.stringKey.isEmpty ? '空密钥' : '密钥 ${options.stringKey}',
-  };
+  /// Overrides [paramLabel] (robust images whose parameters were
+  /// extracted from the frame need no key at all).
+  final String? paramLabelOverride;
+
+  String get paramLabel =>
+      paramLabelOverride ??
+      switch (algorithm.keyKind) {
+        KeyKind.none => '次数 ×${options.tomatoTimes}',
+        KeyKind.logisticDecimal => '密钥 ${options.logisticKey}',
+        KeyKind.string =>
+          options.stringKey.isEmpty ? '空密钥' : '密钥 ${options.stringKey}',
+      };
 
   String get label => '${algorithm.displayName} · $paramLabel';
 
@@ -147,6 +154,7 @@ List<RecognitionCandidate> recognitionCandidates({
     }
   }
   for (final algorithm in [
+    ObfuscationAlgorithm.robust,
     ObfuscationAlgorithm.rowPixel,
     ObfuscationAlgorithm.perPixel,
     ObfuscationAlgorithm.block,
@@ -193,7 +201,46 @@ RecognitionOutcome recognizePixels(
   List<RecognitionCandidate> extra = const [],
   int previewCount = 5,
 }) {
-  final candidates = recognitionCandidates(extra: extra);
+  // Robust （抗转发） images announce themselves: locator frame +
+  // parameter header. When the header extracts, that is conclusive —
+  // no trial decryption needed, and no key either.
+  if (robustDetectFrame(source) != null) {
+    final params = robustExtractParams(source);
+    if (params != null) {
+      final decoded = robustDecrypt(source, '');
+      final previewWidth = math.min(144, decoded.width);
+      return RecognitionOutcome(
+        reliable: true,
+        ranked: [
+          ScoredCandidate(
+            candidate: const RecognitionCandidate(
+              algorithm: ObfuscationAlgorithm.robust,
+              options: ObfuscationOptions(stringKey: ''),
+              paramLabelOverride: '参数自动提取 · 免口令',
+            ),
+            score: naturalnessScore(decoded),
+            confidence: 99,
+            preview: resizeBilinear(
+              decoded,
+              previewWidth,
+              math.max(
+                1,
+                (previewWidth * decoded.height / decoded.width).round(),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+  }
+  final allCandidates = recognitionCandidates(extra: extra);
+  final robustCandidates = allCandidates
+      .where((c) => c.algorithm == ObfuscationAlgorithm.robust)
+      .toList();
+  final candidates = allCandidates
+      .where((c) => c.algorithm != ObfuscationAlgorithm.robust)
+      .toList();
+  final robustPreviews = <String, PixelImage>{};
   final shared = _SharedSetup(source);
   final scored = <({RecognitionCandidate candidate, double score})>[];
   final mappings = <String, _DecryptMapping>{};
@@ -237,6 +284,29 @@ RecognitionOutcome recognizePixels(
     scored.sort((a, b) => a.score.compareTo(b.score));
   }
 
+  // Frame present but header extraction failed: trial the robust
+  // candidates with manual keys and merge them into the ranking.
+  if (robustDetectFrame(source) != null) {
+    for (final candidate in robustCandidates) {
+      try {
+        final decoded = robustDecrypt(source, candidate.options.stringKey);
+        final previewWidth = math.min(144, decoded.width);
+        robustPreviews[candidate.dedupeKey] = resizeBilinear(
+          decoded,
+          previewWidth,
+          math.max(1, (previewWidth * decoded.height / decoded.width).round()),
+        );
+        scored.add((
+          candidate: candidate,
+          score: naturalnessScore(decoded) * (candidate.fromUser ? 0.98 : 1),
+        ));
+      } on FormatException {
+        // Manual key cannot restore it; not a candidate.
+      }
+    }
+    scored.sort((a, b) => a.score.compareTo(b.score));
+  }
+
   final best = scored.first.score;
   final second = scored.length > 1 ? scored[1].score : best * 2;
   final reliable = best <= 22 && second >= best * 1.5;
@@ -247,8 +317,9 @@ RecognitionOutcome recognizePixels(
     final entry = scored[i];
     PixelImage? preview;
     if (i < previewCount) {
-      final mapping = mappings[entry.candidate.dedupeKey]!;
-      preview = mapping.renderPreview(source);
+      preview =
+          robustPreviews[entry.candidate.dedupeKey] ??
+          mappings[entry.candidate.dedupeKey]!.renderPreview(source);
     }
     ranked.add(
       ScoredCandidate(
@@ -489,6 +560,12 @@ abstract class _DecryptMapping {
         options.stringKey,
       ),
       ObfuscationAlgorithm.block => _BlockMapping(
+        source,
+        shared,
+        options.stringKey,
+      ),
+      // Filtered out before trial scoring; see recognizePixels.
+      ObfuscationAlgorithm.robust => _BlockMapping(
         source,
         shared,
         options.stringKey,

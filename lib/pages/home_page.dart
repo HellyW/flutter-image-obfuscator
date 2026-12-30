@@ -22,6 +22,7 @@ import '../widgets/compare_slider.dart';
 import '../widgets/glass.dart';
 import '../widgets/pixel_morph.dart';
 import 'history_page.dart';
+import 'playground_page.dart';
 
 enum _ItemStatus { idle, processing, done, error }
 
@@ -788,6 +789,8 @@ class _HomePageState extends State<HomePage> {
                   Entrance(index: 2, child: _algorithmCards(context)),
                   const SizedBox(height: AppTokens.spaceMd),
                   Entrance(index: 3, child: _keyRow(context)),
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Entrance(index: 3, child: _playgroundRow(context)),
                   if (_keyError != null) ...[
                     const SizedBox(height: AppTokens.spaceSm),
                     Text(
@@ -1495,7 +1498,7 @@ class _HomePageState extends State<HomePage> {
                   alignment: Alignment.centerLeft,
                   child: Text(
                     _autoActive
-                        ? '试遍 6 种算法的常用参数，按自然度排序'
+                        ? '抗转发图直接识别，其余试遍常用参数按自然度排序'
                         : _algorithm.description,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1797,6 +1800,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   String _algorithmTag(ObfuscationAlgorithm algorithm) => switch (algorithm) {
+    ObfuscationAlgorithm.robust => '抗转发 · 免口令还原',
     ObfuscationAlgorithm.tomato => '无密钥 · 可叠加',
     ObfuscationAlgorithm.picEncryptRowColumn => '0–1 密钥',
     ObfuscationAlgorithm.picEncryptRow => '0–1 密钥',
@@ -1919,6 +1923,50 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Entry points to the independent playground tools (LSB stego
+  /// cover, phantom tank), kept off the main stage.
+  Widget _playgroundRow(BuildContext context) {
+    Widget entry(IconData icon, String label, Widget page) {
+      return Expanded(
+        child: Pressable(
+          child: GlassSurface(
+            capsule: true,
+            semanticLabel: label,
+            onTap: _busy
+                ? null
+                : () =>
+                      Navigator.of(context)
+                          .push(MaterialPageRoute<void>(builder: (_) => page)),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 18, color: AppColors.label(context)),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.label(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        entry(Icons.visibility_off_rounded, '隐写封面', const StegoPage()),
+        const SizedBox(width: AppTokens.spaceMd),
+        entry(Icons.contrast_rounded, '幻影坦克', const PhantomPage()),
+      ],
     );
   }
 

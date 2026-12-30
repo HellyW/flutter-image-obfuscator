@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import 'algorithms.dart';
 import 'pixel_image.dart';
+import 'robust.dart';
 
 /// Applies [algorithm] to [source] in [mode] and returns a new image.
 ///
@@ -26,6 +27,10 @@ PixelImage processPixels(
   options.validateFor(algorithm);
   final encrypt = mode == ProcessMode.encrypt;
   return switch (algorithm) {
+    ObfuscationAlgorithm.robust =>
+      encrypt
+          ? robustEncrypt(source, options.stringKey)
+          : robustDecrypt(source, options.stringKey),
     ObfuscationAlgorithm.tomato => _tomato(
       source,
       encrypt,

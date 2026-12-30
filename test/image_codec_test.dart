@@ -55,6 +55,8 @@ void main() {
     }
     final source = PixelImage(rgba: rgba, width: 24, height: 18);
     for (final algorithm in ObfuscationAlgorithm.values) {
+      // Robust needs >=192x144 and has dedicated pipeline tests.
+      if (algorithm == ObfuscationAlgorithm.robust) continue;
       final enc = processPixels(
         decodeToPixels(encodePng(source)),
         algorithm,

@@ -74,6 +74,16 @@ class ParamPreset {
 /// Built-in presets, always available and not deletable.
 const builtinPresets = <ParamPreset>[
   ParamPreset(
+    id: 'builtin-robust',
+    name: '抗转发通用',
+    mode: ProcessMode.encrypt,
+    algorithm: ObfuscationAlgorithm.robust,
+    tomatoTimes: 1,
+    logisticKey: 0.666,
+    stringKey: '0.666',
+    builtin: true,
+  ),
+  ParamPreset(
     id: 'builtin-tomato',
     name: '小番茄通用',
     mode: ProcessMode.encrypt,

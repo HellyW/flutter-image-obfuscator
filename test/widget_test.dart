@@ -184,7 +184,7 @@ void main() {
     await tester.tap(find.text('自动识别'));
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.textContaining('无需填密钥'), findsOneWidget);
-    expect(find.textContaining('试遍 6 种算法'), findsOneWidget);
+    expect(find.textContaining('抗转发图直接识别'), findsOneWidget);
   });
 
   testWidgets('preset sheet lists built-ins and applies one', (tester) async {
@@ -256,5 +256,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     final centerReset = tester.getCenter(divider).dx;
     expect((centerReset - sliderCenter).abs(), lessThan(2));
+  });
+
+  testWidgets('robust card and playground entries are reachable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const ImageObfuscatorApp());
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Robust is the first algorithm card.
+    expect(find.text('抗转发'), findsWidgets);
+    expect(find.text('抗转发 · 免口令还原'), findsOneWidget);
+
+    // Playground entries open their pages.
+    expect(find.text('隐写封面'), findsOneWidget);
+    expect(find.text('幻影坦克'), findsOneWidget);
+    await tester.tap(find.text('隐写封面'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择封面图'), findsOneWidget);
+    expect(find.text('选择要藏的图'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('幻影坦克'));
+    await tester.pumpAndSettle();
+    expect(find.text('白底显示的图'), findsOneWidget);
+    expect(find.text('黑底显示的图'), findsOneWidget);
   });
 }

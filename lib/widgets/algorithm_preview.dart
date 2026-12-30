@@ -7,7 +7,7 @@ import '../obfuscation/obfuscation.dart';
 import '../services/image_codec.dart';
 import '../theme/app_theme.dart';
 
-/// Real effect previews for the six algorithms.
+/// Real effect previews for every algorithm.
 ///
 /// A synthetic sample scene (gradient sky, sun, mountains, house,
 /// checker detail) is generated in code, then actually run through
@@ -35,7 +35,11 @@ Map<String, Uint8List> _generateAll(Object? _) {
     for (final algorithm in ObfuscationAlgorithm.values)
       algorithm.name: encodePng(
         processPixels(
-          sample,
+          // Robust needs >=192x144 for its frame header; preview it
+          // from an upscaled sample so the frame/tiles read clearly.
+          algorithm == ObfuscationAlgorithm.robust
+              ? resizeBilinear(sample, 256, 192)
+              : sample,
           algorithm,
           ProcessMode.encrypt,
           const ObfuscationOptions(),

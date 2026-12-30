@@ -1,4 +1,5 @@
-/// The six obfuscation formats supported by this app.
+/// The obfuscation formats supported by this app: six reference
+/// formats plus the home-grown robust （抗转发） format.
 ///
 /// The formats follow the widely used conventions implemented by the
 /// open-source ObfuscationUtils library (MIT, see NOTICE.md): the same key
@@ -6,6 +7,13 @@
 /// obfuscated by another tool using one of these formats can be restored
 /// here and vice versa, provided the image was transferred losslessly.
 enum ObfuscationAlgorithm {
+  /// 抗转发： BxB tile scramble + per-tile rotate/flip inside a
+  /// magenta locator frame that redundantly encodes the parameters
+  /// (cells + DCT-QIM). Survives JPEG recompression / downscaling /
+  /// small crops and usually needs no key to restore. Key is any
+  /// string. See robust.dart.
+  robust,
+
   /// 小番茄: Gilbert space-filling curve traversal + cyclic shift by
   /// round(((sqrt(5) - 1) / 2) * pixelCount). No key; may be applied
   /// multiple times.
@@ -42,6 +50,7 @@ enum KeyKind { none, logisticDecimal, string }
 
 extension ObfuscationAlgorithmInfo on ObfuscationAlgorithm {
   String get displayName => switch (this) {
+    ObfuscationAlgorithm.robust => '抗转发',
     ObfuscationAlgorithm.tomato => '小番茄',
     ObfuscationAlgorithm.picEncryptRowColumn => 'PicEncrypt 行列',
     ObfuscationAlgorithm.picEncryptRow => 'PicEncrypt 行',
@@ -51,6 +60,7 @@ extension ObfuscationAlgorithmInfo on ObfuscationAlgorithm {
   };
 
   String get description => switch (this) {
+    ObfuscationAlgorithm.robust => '大块瓦片打乱+定位边框，扛微信压缩转发，参数藏边框里免输口令；混淆强度弱于像素级',
     ObfuscationAlgorithm.tomato => '沿 Gilbert 曲线循环移位，无需密钥，可叠加次数',
     ObfuscationAlgorithm.picEncryptRowColumn =>
       'Logistic 混沌映射逐行再逐列置换，密钥为 0–1 小数',
@@ -64,13 +74,15 @@ extension ObfuscationAlgorithmInfo on ObfuscationAlgorithm {
     ObfuscationAlgorithm.tomato => KeyKind.none,
     ObfuscationAlgorithm.picEncryptRowColumn ||
     ObfuscationAlgorithm.picEncryptRow => KeyKind.logisticDecimal,
+    ObfuscationAlgorithm.robust ||
     ObfuscationAlgorithm.rowPixel ||
     ObfuscationAlgorithm.perPixel ||
     ObfuscationAlgorithm.block => KeyKind.string,
   };
 
   /// Whether encrypting may change the image dimensions.
-  bool get mayChangeSize => this == ObfuscationAlgorithm.block;
+  bool get mayChangeSize =>
+      this == ObfuscationAlgorithm.block || this == ObfuscationAlgorithm.robust;
 }
 
 /// Parameters for one obfuscation run. Only the field relevant to the
