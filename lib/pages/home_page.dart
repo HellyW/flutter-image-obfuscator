@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +12,7 @@ import '../obfuscation/obfuscation.dart';
 import '../services/platform_bridge.dart';
 import '../services/processor.dart';
 import '../theme/app_theme.dart';
+import '../widgets/glass.dart';
 
 enum _ItemStatus { idle, processing, done, error }
 
@@ -230,6 +232,7 @@ class _HomePageState extends State<HomePage> {
     final options = _readOptions();
     if (options == null) return;
     final signature = _signature;
+    HapticFeedback.mediumImpact();
     setState(() {
       _busy = true;
       _busyDone = 0;
@@ -358,460 +361,866 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _viewImage(String title, Uint8List bytes) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: Text(title, overflow: TextOverflow.ellipsis)),
-          body: InteractiveViewer(
-            minScale: 0.5,
-            maxScale: 8,
-            child: Center(child: Image.memory(bytes)),
-          ),
-        ),
-      ),
-    );
-  }
-
   // ------------------------------------------------------------------- UI
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final doneCount = _items.where((i) => i.hasResult && !_isStale(i)).length;
+    final topInset = MediaQuery.paddingOf(context).top;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('混淆图'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.info_outline),
-            tooltip: '说明',
-            onPressed: _showAbout,
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: AppTokens.pagePadding,
+      body: Stack(
         children: [
-          SegmentedButton<ProcessMode>(
-            segments: const [
-              ButtonSegment(
-                value: ProcessMode.encrypt,
-                icon: Icon(Icons.blur_on_outlined),
-                label: Text('混淆生图'),
+          const Positioned.fill(child: AmbientBackground()),
+          Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: AppTokens.contentMaxWidth,
               ),
-              ButtonSegment(
-                value: ProcessMode.decrypt,
-                icon: Icon(Icons.image_outlined),
-                label: Text('解密还原'),
-              ),
-            ],
-            selected: {_mode},
-            onSelectionChanged: _busy
-                ? null
-                : (selection) => setState(() => _mode = selection.first),
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-          _sectionLabel(theme, '图片'),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _pickFromAlbum,
-                  icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('从相册选择'),
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  AppTokens.pageInset,
+                  topInset + 84,
+                  AppTokens.pageInset,
+                  168,
                 ),
+                children: [
+                  Entrance(index: 0, child: _header(context)),
+                  const SizedBox(height: AppTokens.spaceXl),
+                  Entrance(index: 1, child: _imageSection(context)),
+                  const SizedBox(height: AppTokens.spaceLg),
+                  Entrance(index: 2, child: _sourceRow(context)),
+                  const SizedBox(height: AppTokens.spaceXxl),
+                  Entrance(index: 3, child: _algorithmSection(context)),
+                  const SizedBox(height: AppTokens.spaceXl),
+                  Entrance(index: 4, child: _keySection(context)),
+                  const SizedBox(height: AppTokens.spaceLg),
+                  Entrance(index: 5, child: _losslessNote(context)),
+                  if (doneCount > 1) ...[
+                    const SizedBox(height: AppTokens.spaceLg),
+                    _batchActions(context),
+                  ],
+                ],
               ),
-              const SizedBox(width: AppTokens.spaceMd),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _pickFromFiles,
-                  icon: const Icon(Icons.folder_open_outlined),
-                  label: const Text('从文件选择'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppTokens.spaceMd),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _loadLatestScreenshot,
-                  icon: const Icon(Icons.screenshot_monitor_outlined),
-                  label: const Text('处理最新截屏'),
-                ),
-              ),
-              const SizedBox(width: AppTokens.spaceMd),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _loadClipboardImage,
-                  icon: const Icon(Icons.content_paste_outlined),
-                  label: const Text('处理剪贴板图片'),
-                ),
-              ),
-            ],
-          ),
-          if (_items.isNotEmpty) ...[
-            const SizedBox(height: AppTokens.spaceSm),
-            Row(
-              children: [
-                Text(
-                  '已选 ${_items.length} 张',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() => _items.clear()),
-                  child: const Text('清空'),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: AppTokens.spaceLg),
-          _sectionLabel(theme, '算法'),
-          Card(
-            child: ListTile(
-              title: Text(_algorithm.displayName),
-              subtitle: Text(_algorithm.description),
-              trailing: const Icon(Icons.expand_more),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-              ),
-              onTap: _busy ? null : _pickAlgorithm,
             ),
           ),
-          const SizedBox(height: AppTokens.spaceLg),
-          _sectionLabel(
-            theme,
-            _algorithm.keyKind == KeyKind.none ? '次数' : '密钥',
-          ),
-          _keyEditor(theme),
-          const SizedBox(height: AppTokens.spaceXl),
-          FilledButton.icon(
-            onPressed: (_items.isEmpty || _busy) ? null : _processAll,
-            icon: _busy
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(
-                    _mode == ProcessMode.encrypt
-                        ? Icons.blur_on_outlined
-                        : Icons.lock_open_outlined,
-                  ),
-            label: Text(
-              _busy
-                  ? '处理中 $_busyDone / $_busyTotal'
-                  : _mode == ProcessMode.encrypt
-                  ? '生成混淆图${_items.length > 1 ? '（${_items.length} 张）' : ''}'
-                  : '还原图片${_items.length > 1 ? '（${_items.length} 张）' : ''}',
-            ),
-          ),
-          if (_busy) ...[
-            const SizedBox(height: AppTokens.spaceMd),
-            LinearProgressIndicator(
-              value: _busyTotal == 0 ? null : _busyDone / _busyTotal,
-            ),
-          ],
-          const SizedBox(height: AppTokens.spaceLg),
-          _losslessWarning(theme),
-          if (doneCount > 1) ...[
-            const SizedBox(height: AppTokens.spaceLg),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : _saveAllToAlbum,
-                    icon: const Icon(Icons.save_alt_outlined),
-                    label: const Text('全部存相册'),
-                  ),
-                ),
-                const SizedBox(width: AppTokens.spaceMd),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _shareItems(
-                            _items
-                                .where((i) => i.hasResult && !_isStale(i))
-                                .toList(),
-                          ),
-                    icon: const Icon(Icons.share_outlined),
-                    label: const Text('全部分享'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          if (_items.isEmpty) ...[
-            const SizedBox(height: AppTokens.spaceXl),
-            _emptyState(theme),
-          ] else ...[
-            const SizedBox(height: AppTokens.spaceLg),
-            for (final item in _items) ...[
-              _itemCard(theme, item),
-              const SizedBox(height: AppTokens.spaceMd),
-            ],
-          ],
+          _topBar(context),
+          _bottomBar(context, doneCount),
         ],
       ),
     );
   }
 
-  Widget _sectionLabel(ThemeData theme, String text) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppTokens.spaceSm, left: 2),
-      child: Text(
-        text,
-        style: theme.textTheme.labelLarge?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-          fontWeight: FontWeight.w600,
+  // ---------------------------------------------------------- floating bars
+
+  Widget _topBar(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top;
+    return Positioned(
+      top: topInset + 10,
+      left: 0,
+      right: 0,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: AppTokens.contentMaxWidth,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(child: _modeCapsule(context)),
+                const SizedBox(width: AppTokens.spaceMd),
+                Pressable(
+                  child: GlassSurface(
+                    capsule: true,
+                    onTap: _showAbout,
+                    child: SizedBox(
+                      width: 52,
+                      height: 52,
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 22,
+                        color: AppColors.label(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _keyEditor(ThemeData theme) {
-    switch (_algorithm.keyKind) {
-      case KeyKind.none:
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppTokens.spaceLg,
-              vertical: AppTokens.spaceSm,
-            ),
-            child: Row(
+  Widget _modeCapsule(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return GlassSurface(
+      capsule: true,
+      padding: const EdgeInsets.all(4),
+      child: SizedBox(
+        height: 44,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final segmentWidth = constraints.maxWidth / 2;
+            return Stack(
               children: [
-                const Expanded(child: Text('叠加次数（解密时填相同次数）')),
-                IconButton(
-                  icon: const Icon(Icons.remove_circle_outline),
-                  onPressed: _busy || _tomatoTimes <= 1
-                      ? null
-                      : () => setState(() => _tomatoTimes--),
-                ),
-                SizedBox(
-                  width: 40,
-                  child: Text(
-                    '$_tomatoTimes',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium,
+                AnimatedPositioned(
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : AppTokens.motionNormal,
+                  curve: AppTokens.motionCurve,
+                  left: _mode == ProcessMode.encrypt ? 0 : segmentWidth,
+                  top: 0,
+                  bottom: 0,
+                  width: segmentWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: AppTokens.accentGradient,
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppTokens.accent.withValues(alpha: 0.35),
+                          blurRadius: 14,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.add_circle_outline),
-                  onPressed: _busy || _tomatoTimes >= 99
-                      ? null
-                      : () => setState(() => _tomatoTimes++),
+                Row(
+                  children: [
+                    _modeSegment(
+                      context,
+                      mode: ProcessMode.encrypt,
+                      icon: Icons.blur_on_rounded,
+                      label: '混淆生图',
+                    ),
+                    _modeSegment(
+                      context,
+                      mode: ProcessMode.decrypt,
+                      icon: Icons.image_rounded,
+                      label: '解密还原',
+                    ),
+                  ],
                 ),
               ],
-            ),
-          ),
-        );
-      case KeyKind.logisticDecimal:
-        return TextField(
-          controller: _logisticKeyController,
-          enabled: !_busy,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            hintText: '0 和 1 之间的小数',
-            helperText: '默认 0.666；解密必须填完全相同的小数',
-            errorText: _keyError,
-            prefixIcon: const Icon(Icons.key_outlined),
-          ),
-          onChanged: (_) => setState(() => _keyError = null),
-        );
-      case KeyKind.string:
-        return TextField(
-          controller: _stringKeyController,
-          enabled: !_busy,
-          decoration: InputDecoration(
-            hintText: '任意字符串',
-            helperText: '默认 0.666；解密必须填完全相同的字符串（含空格）',
-            errorText: _keyError,
-            prefixIcon: const Icon(Icons.key_outlined),
-          ),
-          onChanged: (_) => setState(() => _keyError = null),
-        );
-    }
-  }
-
-  Widget _losslessWarning(ThemeData theme) {
-    final scheme = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(AppTokens.spaceMd),
-      decoration: BoxDecoration(
-        color: scheme.tertiaryContainer.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            Icons.warning_amber_outlined,
-            size: 20,
-            color: scheme.onTertiaryContainer,
-          ),
-          const SizedBox(width: AppTokens.spaceSm),
-          Expanded(
-            child: Text(
-              '输出为 PNG 无损图。发送时必须以原图 / 文件方式无损传递，'
-              '任何二次压缩、截图或转码都会破坏像素顺序，导致无法还原。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onTertiaryContainer,
-              ),
-            ),
-          ),
-        ],
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _emptyState(ThemeData theme) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXl),
-      child: Column(
-        children: [
-          Icon(
-            Icons.image_search_outlined,
-            size: 48,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: AppTokens.spaceMd),
-          Text(
-            _mode == ProcessMode.encrypt
-                ? '选择图片，生成一张看不出内容的混淆图'
-                : '选择混淆图，用相同算法与密钥还原',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _itemCard(ThemeData theme, _Item item) {
-    final stale = _isStale(item);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(AppTokens.spaceMd),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _thumbnail(item.name, item.sourceBytes),
-                if (item.hasResult) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppTokens.spaceSm,
-                      vertical: 28,
-                    ),
-                    child: Icon(
-                      Icons.arrow_forward,
-                      size: 18,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  _thumbnail(item.outputName(_mode), item.resultBytes!),
-                ],
-                const SizedBox(width: AppTokens.spaceMd),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _itemMeta(item),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (item.status == _ItemStatus.processing)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 6),
-                          child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      if (item.status == _ItemStatus.error)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            '处理失败：${item.errorMessage}',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      if (stale)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            '设置已变更，结果已过期，请重新处理',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+  Widget _modeSegment(
+    BuildContext context, {
+    required ProcessMode mode,
+    required IconData icon,
+    required String label,
+  }) {
+    final selected = _mode == mode;
+    final color = selected ? Colors.white : AppColors.secondaryLabel(context);
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _busy || selected
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                setState(() => _mode = mode);
+              },
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: color,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: '移除',
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() => _items.remove(item)),
-                ),
-              ],
-            ),
-            if (item.hasResult && !stale) ...[
-              const SizedBox(height: AppTokens.spaceMd),
-              Wrap(
-                spacing: AppTokens.spaceSm,
-                runSpacing: AppTokens.spaceSm,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        _viewImage(item.outputName(_mode), item.resultBytes!),
-                    icon: const Icon(Icons.zoom_in_outlined, size: 18),
-                    label: const Text('查看'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _saveToAlbum(item),
-                    icon: const Icon(Icons.save_alt_outlined, size: 18),
-                    label: const Text('存相册'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _shareItems([item]),
-                    icon: const Icon(Icons.share_outlined, size: 18),
-                    label: const Text('分享'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _saveAsFile(item),
-                    icon: const Icon(Icons.drive_file_move_outlined, size: 18),
-                    label: const Text('另存文件'),
-                  ),
-                ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomBar(BuildContext context, int doneCount) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final enabled = _items.isNotEmpty && !_busy;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: bottomInset + 12,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: AppTokens.contentMaxWidth,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: GlassSurface(
+              radius: 30,
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_busy) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: _busyTotal == 0
+                              ? null
+                              : _busyDone / _busyTotal,
+                          minHeight: 5,
+                        ),
+                      ),
+                    ),
+                  ],
+                  Row(
+                    children: [
+                      if (doneCount > 1) ...[
+                        _barIconButton(
+                          context,
+                          icon: Icons.save_alt_rounded,
+                          tooltip: '全部存相册',
+                          onTap: _busy ? null : _saveAllToAlbum,
+                        ),
+                        const SizedBox(width: AppTokens.spaceSm),
+                        _barIconButton(
+                          context,
+                          icon: Icons.share_rounded,
+                          tooltip: '全部分享',
+                          onTap: _busy
+                              ? null
+                              : () => _shareItems(
+                                  _items
+                                      .where((i) => i.hasResult && !_isStale(i))
+                                      .toList(),
+                                ),
+                        ),
+                        const SizedBox(width: AppTokens.spaceSm),
+                      ],
+                      Expanded(child: _primaryButton(context, enabled)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _barIconButton(
+    BuildContext context, {
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Pressable(
+        enabled: onTap != null,
+        child: GlassSurface(
+          capsule: true,
+          onTap: onTap,
+          child: SizedBox(
+            width: 52,
+            height: 52,
+            child: Icon(icon, size: 21, color: AppColors.label(context)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _primaryButton(BuildContext context, bool enabled) {
+    final label = _busy
+        ? '处理中 $_busyDone / $_busyTotal'
+        : _items.isEmpty
+        ? '先选择图片'
+        : _mode == ProcessMode.encrypt
+        ? '生成混淆图${_items.length > 1 ? ' · ${_items.length} 张' : ''}'
+        : '还原图片${_items.length > 1 ? ' · ${_items.length} 张' : ''}';
+    return Pressable(
+      enabled: enabled,
+      child: GestureDetector(
+        onTap: enabled ? _processAll : null,
+        child: AnimatedContainer(
+          duration: AppTokens.motionNormal,
+          curve: AppTokens.motionCurve,
+          height: 54,
+          decoration: BoxDecoration(
+            gradient: enabled || _busy
+                ? AppTokens.accentGradient
+                : LinearGradient(
+                    colors: [
+                      AppColors.secondaryLabel(context).withValues(alpha: 0.28),
+                      AppColors.secondaryLabel(context).withValues(alpha: 0.22),
+                    ],
+                  ),
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: enabled
+                ? [
+                    BoxShadow(
+                      color: AppTokens.accent.withValues(alpha: 0.38),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_busy)
+                  const SizedBox(
+                    width: 19,
+                    height: 19,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                else
+                  Icon(
+                    _mode == ProcessMode.encrypt
+                        ? Icons.blur_on_rounded
+                        : Icons.lock_open_rounded,
+                    size: 20,
+                    color: enabled
+                        ? Colors.white
+                        : AppColors.secondaryLabel(context),
+                  ),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w600,
+                    color: enabled || _busy
+                        ? Colors.white
+                        : AppColors.secondaryLabel(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- header
+
+  Widget _header(BuildContext context) {
+    final theme = Theme.of(context);
+    final encrypt = _mode == ProcessMode.encrypt;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: const BoxDecoration(
+                color: Color(0xFF22C55E),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              '完全离线 · 本地处理',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: AppTokens.accent,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        AnimatedSwitcher(
+          duration: AppTokens.motionNormal,
+          switchInCurve: AppTokens.motionCurve,
+          switchOutCurve: AppTokens.motionCurve,
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.12),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          ),
+          child: Text(
+            encrypt ? '生成混淆图' : '还原混淆图',
+            key: ValueKey(_mode),
+            style: theme.textTheme.displaySmall,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          encrypt
+              ? '把像素按规则打乱，生成一张看不出内容的图片；相同算法与密钥即可逐像素还原。'
+              : '用与混淆时相同的算法与密钥，把混淆图逐像素还原。',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: AppColors.secondaryLabel(context),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionHeader(
+    BuildContext context,
+    String title, {
+    Widget? trailing,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppTokens.spaceMd),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: AppColors.secondaryLabel(context),
+              letterSpacing: 1.2,
+            ),
+          ),
+          const Spacer(),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------------- image
+
+  Widget _imageSection(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader(
+          context,
+          '图片',
+          trailing: _items.isEmpty
+              ? null
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '已选 ${_items.length} 张',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(width: AppTokens.spaceSm),
+                    GestureDetector(
+                      onTap: _busy
+                          ? null
+                          : () => setState(() => _items.clear()),
+                      child: Text(
+                        '清空',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppTokens.accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+        if (_items.isEmpty)
+          _emptyStage(context)
+        else
+          for (var i = 0; i < _items.length; i++) ...[
+            Entrance(index: i, child: _itemCard(context, _items[i])),
+            if (i != _items.length - 1)
+              const SizedBox(height: AppTokens.spaceLg),
+          ],
+      ],
+    );
+  }
+
+  Widget _emptyStage(BuildContext context) {
+    final theme = Theme.of(context);
+    final encrypt = _mode == ProcessMode.encrypt;
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface(context),
+        borderRadius: BorderRadius.circular(AppTokens.radiusStage),
+        border: Border.all(color: AppColors.hairline(context)),
+        boxShadow: AppColors.softShadow(context),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppTokens.radiusStage),
+        child: Column(
+          children: [
+            SizedBox(
+              height: 168,
+              width: double.infinity,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CustomPaint(
+                    painter: _MosaicPainter(
+                      dark: AppColors.isDark(context),
+                      scrambled: encrypt,
+                    ),
+                  ),
+                  Center(
+                    child: GlassSurface(
+                      capsule: true,
+                      child: SizedBox(
+                        width: 64,
+                        height: 64,
+                        child: Icon(
+                          encrypt ? Icons.blur_on_rounded : Icons.image_rounded,
+                          size: 30,
+                          color: AppColors.label(context),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+              child: Column(
+                children: [
+                  Text(
+                    encrypt ? '选择图片，开始混淆' : '选择混淆图，开始还原',
+                    style: theme.textTheme.titleMedium,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    encrypt
+                        ? '支持批量多选；截屏后也可以直接处理最新截屏。'
+                        : '与网页版 / 其他 App 的同格式混淆图互通，密钥需完全一致。',
+                    style: theme.textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sourceRow(BuildContext context) {
+    final sources = <({IconData icon, String label, VoidCallback action})>[
+      (icon: Icons.photo_library_rounded, label: '相册', action: _pickFromAlbum),
+      (icon: Icons.folder_rounded, label: '文件', action: _pickFromFiles),
+      (
+        icon: Icons.screenshot_monitor_rounded,
+        label: '最新截屏',
+        action: _loadLatestScreenshot,
+      ),
+      (
+        icon: Icons.content_paste_rounded,
+        label: '剪贴板',
+        action: _loadClipboardImage,
+      ),
+    ];
+    return Row(
+      children: [
+        for (var i = 0; i < sources.length; i++) ...[
+          Expanded(child: _sourceButton(context, sources[i])),
+          if (i != sources.length - 1) const SizedBox(width: AppTokens.spaceMd),
+        ],
+      ],
+    );
+  }
+
+  Widget _sourceButton(
+    BuildContext context,
+    ({IconData icon, String label, VoidCallback action}) source,
+  ) {
+    return Pressable(
+      enabled: !_busy,
+      child: GlassSurface(
+        radius: AppTokens.radiusCard,
+        onTap: _busy
+            ? null
+            : () {
+                HapticFeedback.lightImpact();
+                source.action();
+              },
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                gradient: AppTokens.accentGradient,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(source.icon, size: 21, color: Colors.white),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              source.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppColors.label(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _itemCard(BuildContext context, _Item item) {
+    final theme = Theme.of(context);
+    final stale = _isStale(item);
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface(context),
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        border: Border.all(color: AppColors.hairline(context)),
+        boxShadow: AppColors.softShadow(context),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _itemImageArea(context, item),
+          const SizedBox(height: AppTokens.spaceMd),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 3),
+                    Text(_itemMeta(item), style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
+              GestureDetector(
+                onTap: _busy ? null : () => setState(() => _items.remove(item)),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 19,
+                    color: AppColors.secondaryLabel(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (item.status == _ItemStatus.error)
+            _itemNote(
+              context,
+              '处理失败：${item.errorMessage}',
+              theme.colorScheme.error,
+            ),
+          if (stale)
+            _itemNote(context, '设置已变更，结果已过期，请重新处理', theme.colorScheme.error),
+          if (item.hasResult && !stale) ...[
+            const SizedBox(height: AppTokens.spaceMd),
+            Wrap(
+              spacing: AppTokens.spaceSm,
+              runSpacing: AppTokens.spaceSm,
+              children: [
+                _actionChip(
+                  context,
+                  icon: Icons.zoom_in_rounded,
+                  label: '查看',
+                  onTap: () =>
+                      _viewImage(item.outputName(_mode), item.resultBytes!),
+                ),
+                _actionChip(
+                  context,
+                  icon: Icons.save_alt_rounded,
+                  label: '存相册',
+                  onTap: () => _saveToAlbum(item),
+                ),
+                _actionChip(
+                  context,
+                  icon: Icons.share_rounded,
+                  label: '分享',
+                  onTap: () => _shareItems([item]),
+                ),
+                _actionChip(
+                  context,
+                  icon: Icons.drive_file_move_rounded,
+                  label: '另存文件',
+                  onTap: () => _saveAsFile(item),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _itemNote(BuildContext context, String text, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppTokens.spaceSm),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
+      ),
+    );
+  }
+
+  Widget _itemImageArea(BuildContext context, _Item item) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(AppTokens.radiusControl),
+      child: AspectRatio(
+        aspectRatio: 16 / 10,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _previewImage(
+                    item.name,
+                    item.sourceBytes,
+                    label: item.hasResult ? '原图' : null,
+                  ),
+                ),
+                if (item.hasResult) ...[
+                  const SizedBox(width: 2),
+                  Expanded(
+                    child: _previewImage(
+                      item.outputName(_mode),
+                      item.resultBytes!,
+                      label: _mode == ProcessMode.encrypt ? '混淆图' : '还原图',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (item.hasResult)
+              Center(
+                child: GlassSurface(
+                  capsule: true,
+                  child: SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 18,
+                      color: AppColors.label(context),
+                    ),
+                  ),
+                ),
+              ),
+            if (item.status == _ItemStatus.processing)
+              ColoredBox(
+                color: Colors.black.withValues(alpha: 0.35),
+                child: const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _previewImage(String title, Uint8List bytes, {String? label}) {
+    return GestureDetector(
+      onTap: () => _viewImage(title, bytes),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.memory(
+            bytes,
+            fit: BoxFit.cover,
+            cacheWidth: 720,
+            errorBuilder: (context, error, stackTrace) => ColoredBox(
+              color: AppColors.surfaceMuted(context),
+              child: Icon(
+                Icons.broken_image_rounded,
+                color: AppColors.secondaryLabel(context),
+              ),
+            ),
+          ),
+          if (label != null)
+            Positioned(
+              left: 10,
+              bottom: 10,
+              child: GlassSurface(
+                capsule: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.label(context),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionChip(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Pressable(
+      child: GlassSurface(
+        capsule: true,
+        onTap: onTap,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: AppColors.label(context)),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.label(context),
+              ),
+            ),
           ],
         ),
       ),
@@ -833,104 +1242,510 @@ class _HomePageState extends State<HomePage> {
     return parts.join(' · ');
   }
 
-  Widget _thumbnail(String title, Uint8List bytes) {
-    return GestureDetector(
-      onTap: () => _viewImage(title, bytes),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTokens.radiusControl),
-        child: Image.memory(
-          bytes,
-          width: 72,
-          height: 72,
-          fit: BoxFit.cover,
-          cacheWidth: 216,
-          errorBuilder: (context, error, stackTrace) => Container(
-            width: 72,
-            height: 72,
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            child: const Icon(Icons.broken_image_outlined),
+  // ------------------------------------------------------------- algorithm
+
+  Widget _algorithmSection(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader(context, '算法'),
+        SizedBox(
+          height: 46,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            itemCount: ObfuscationAlgorithm.values.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: AppTokens.spaceSm),
+            itemBuilder: (context, index) =>
+                _algorithmChip(context, ObfuscationAlgorithm.values[index]),
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceMd),
+        AnimatedSwitcher(
+          duration: AppTokens.motionNormal,
+          child: Align(
+            key: ValueKey(_algorithm),
+            alignment: Alignment.centerLeft,
+            child: Text(
+              _algorithm.description,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _algorithmChip(BuildContext context, ObfuscationAlgorithm algorithm) {
+    final selected = algorithm == _algorithm;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (selected) ...[
+          const Icon(Icons.check_rounded, size: 16, color: Colors.white),
+          const SizedBox(width: 5),
+        ],
+        Text(
+          algorithm.displayName,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: selected ? Colors.white : AppColors.label(context),
+          ),
+        ),
+      ],
+    );
+    return Pressable(
+      enabled: !_busy,
+      child: selected
+          ? GestureDetector(
+              onTap: null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  gradient: AppTokens.accentGradient,
+                  borderRadius: BorderRadius.circular(999),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppTokens.accent.withValues(alpha: 0.35),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: content,
+              ),
+            )
+          : GlassSurface(
+              capsule: true,
+              onTap: _busy
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _algorithm = algorithm;
+                        _keyError = null;
+                      });
+                    },
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Center(child: content),
+            ),
+    );
+  }
+
+  // ------------------------------------------------------------------- key
+
+  Widget _keySection(BuildContext context) {
+    final isTimes = _algorithm.keyKind == KeyKind.none;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader(context, isTimes ? '次数' : '密钥'),
+        GlassSurface(
+          radius: AppTokens.radiusCard,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: _keyEditor(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _keyEditor(BuildContext context) {
+    final theme = Theme.of(context);
+    switch (_algorithm.keyKind) {
+      case KeyKind.none:
+        return Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('叠加次数', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 3),
+                  Text('解密时填相同次数', style: theme.textTheme.bodySmall),
+                ],
+              ),
+            ),
+            _stepperButton(
+              context,
+              icon: Icons.remove_rounded,
+              enabled: !_busy && _tomatoTimes > 1,
+              onTap: () => setState(() => _tomatoTimes--),
+            ),
+            SizedBox(
+              width: 44,
+              child: Text(
+                '$_tomatoTimes',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineSmall,
+              ),
+            ),
+            _stepperButton(
+              context,
+              icon: Icons.add_rounded,
+              enabled: !_busy && _tomatoTimes < 99,
+              onTap: () => setState(() => _tomatoTimes++),
+            ),
+          ],
+        );
+      case KeyKind.logisticDecimal:
+        return _keyField(
+          context,
+          controller: _logisticKeyController,
+          hint: '0 和 1 之间的小数',
+          helper: '默认 0.666；解密必须填完全相同的小数',
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        );
+      case KeyKind.string:
+        return _keyField(
+          context,
+          controller: _stringKeyController,
+          hint: '任意字符串',
+          helper: '默认 0.666；解密必须填完全相同的字符串（含空格）',
+          keyboardType: TextInputType.text,
+        );
+    }
+  }
+
+  Widget _stepperButton(
+    BuildContext context, {
+    required IconData icon,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return Pressable(
+      enabled: enabled,
+      child: GlassSurface(
+        capsule: true,
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onTap();
+              }
+            : null,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(
+            icon,
+            size: 20,
+            color: enabled
+                ? AppColors.label(context)
+                : AppColors.secondaryLabel(context).withValues(alpha: 0.45),
           ),
         ),
       ),
     );
   }
 
-  Future<void> _pickAlgorithm() async {
+  Widget _keyField(
+    BuildContext context, {
+    required TextEditingController controller,
+    required String hint,
+    required String helper,
+    required TextInputType keyboardType,
+  }) {
     final theme = Theme.of(context);
-    final selected = await showModalBottomSheet<ObfuscationAlgorithm>(
-      context: context,
-      builder: (context) {
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.only(bottom: AppTokens.spaceLg),
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppTokens.spaceLg,
-                  AppTokens.spaceSm,
-                  AppTokens.spaceLg,
-                  AppTokens.spaceSm,
-                ),
-                child: Text(
-                  '选择算法（解密必须与混淆时一致）',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.key_rounded,
+              size: 20,
+              color: AppColors.secondaryLabel(context),
+            ),
+            const SizedBox(width: AppTokens.spaceMd),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                enabled: !_busy,
+                keyboardType: keyboardType,
+                style: theme.textTheme.titleMedium,
+                decoration: InputDecoration(hintText: hint),
+                onChanged: (_) => setState(() => _keyError = null),
               ),
-              for (final algorithm in ObfuscationAlgorithm.values)
-                ListTile(
-                  title: Text(algorithm.displayName),
-                  subtitle: Text(algorithm.description),
-                  trailing: algorithm == _algorithm
-                      ? Icon(
-                          Icons.check_circle,
-                          color: theme.colorScheme.primary,
-                        )
-                      : const Icon(Icons.circle_outlined),
-                  onTap: () => Navigator.of(context).pop(algorithm),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-    if (selected != null && mounted) {
-      setState(() {
-        _algorithm = selected;
-        _keyError = null;
-      });
-    }
-  }
-
-  void _showAbout() {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('关于混淆图'),
-        content: const SingleChildScrollView(
-          child: Text(
-            '把图片的像素按规则打乱，生成一张看不出内容的混淆图；'
-            '用相同算法与密钥即可逐像素还原。\n\n'
-            '• 必须无损传递：输出是 PNG，发送时请用原图 / 文件方式；'
-            '二次压缩、截图、转码都会破坏还原。\n'
-            '• 混淆不是加密：它只能挡住随手一瞥，知道算法与密钥的人'
-            '（小番茄甚至无需密钥）都能还原，请勿用于保护敏感内容。\n'
-            '• 方块算法会把尺寸补齐到 32 的倍数，还原后可能带补边，'
-            '原图位于左上角。\n'
-            '• 动图（GIF 等）只处理第一帧。\n\n'
-            '算法格式与开源库 ObfuscationUtils（MIT）兼容，'
-            '同算法同密钥的混淆图可跨工具互还原。',
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _keyError ?? helper,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: _keyError == null
+                ? AppColors.secondaryLabel(context)
+                : theme.colorScheme.error,
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('知道了'),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------------ misc
+
+  Widget _losslessNote(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceMuted(context),
+        borderRadius: BorderRadius.circular(AppTokens.radiusControl),
+        border: Border.all(color: AppColors.hairline(context)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_rounded, size: 18, color: AppTokens.accent),
+          const SizedBox(width: AppTokens.spaceSm),
+          Expanded(
+            child: Text(
+              '输出为 PNG 无损图，发送时请用原图 / 文件方式；'
+              '二次压缩、截图或转码都会破坏像素顺序，导致无法还原。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
         ],
       ),
     );
   }
+
+  Widget _batchActions(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: _actionChip(
+            context,
+            icon: Icons.save_alt_rounded,
+            label: '全部存相册',
+            onTap: _busy ? () {} : _saveAllToAlbum,
+          ),
+        ),
+        const SizedBox(width: AppTokens.spaceMd),
+        Expanded(
+          child: _actionChip(
+            context,
+            icon: Icons.share_rounded,
+            label: '全部分享',
+            onTap: _busy
+                ? () {}
+                : () => _shareItems(
+                    _items.where((i) => i.hasResult && !_isStale(i)).toList(),
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _viewImage(String title, Uint8List bytes) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 8,
+                child: Center(child: Image.memory(bytes)),
+              ),
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 10,
+                left: 16,
+                right: 16,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: GlassSurface(
+                        capsule: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.label(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    Pressable(
+                      child: GlassSurface(
+                        capsule: true,
+                        onTap: () => Navigator.of(context).pop(),
+                        child: SizedBox(
+                          width: 46,
+                          height: 46,
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 21,
+                            color: AppColors.label(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAbout() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) {
+        final theme = Theme.of(context);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: GlassSurface(
+              radius: 28,
+              padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: AppColors.secondaryLabel(context)
+                            .withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceLg),
+                  Text('关于混淆图', style: theme.textTheme.headlineSmall),
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Text(
+                    '把图片的像素按规则打乱，生成一张看不出内容的混淆图；'
+                    '用相同算法与密钥即可逐像素还原。\n\n'
+                    '• 必须无损传递：输出是 PNG，发送时请用原图 / 文件方式；'
+                    '二次压缩、截图、转码都会破坏还原。\n'
+                    '• 混淆不是加密：它只能挡住随手一瞥，知道算法与密钥的人'
+                    '（小番茄甚至无需密钥）都能还原，请勿用于保护敏感内容。\n'
+                    '• 方块算法会把尺寸补齐到 32 的倍数，还原后可能带补边，'
+                    '原图位于左上角。\n'
+                    '• 动图（GIF 等）只处理第一帧。\n\n'
+                    '算法格式与开源库 ObfuscationUtils（MIT）兼容，'
+                    '同算法同密钥的混淆图可跨工具互还原。',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: AppColors.secondaryLabel(context),
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceXl),
+                  Pressable(
+                    child: GestureDetector(
+                      onTap: () => Navigator.of(context).pop(),
+                      child: Container(
+                        height: 52,
+                        decoration: BoxDecoration(
+                          gradient: AppTokens.accentGradient,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Center(
+                          child: Text(
+                            '知道了',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Deterministic pixel-mosaic artwork for the empty stage: a tidy gradient
+/// grid for decrypt, the same cells shuffled for encrypt — a quiet visual
+/// metaphor for what the app does.
+class _MosaicPainter extends CustomPainter {
+  const _MosaicPainter({required this.dark, required this.scrambled});
+
+  final bool dark;
+  final bool scrambled;
+
+  static const _palette = [
+    Color(0xFF00C2D8),
+    Color(0xFF0097B7),
+    Color(0xFF3E7CB1),
+    Color(0xFF6C5CE7),
+    Color(0xFF9B7EDE),
+    Color(0xFFFFB37A),
+    Color(0xFF2ED3A6),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const cols = 18;
+    const rows = 7;
+    final cellW = size.width / cols;
+    final cellH = size.height / rows;
+    final random = math.Random(42);
+    final order = List<int>.generate(cols * rows, (i) => i);
+    if (scrambled) order.shuffle(random);
+    final paint = Paint();
+    for (var i = 0; i < order.length; i++) {
+      final source = order[i];
+      final sx = source % cols;
+      final sy = source ~/ cols;
+      final dx = i % cols;
+      final dy = i ~/ cols;
+      final t = (sx + sy) / (cols + rows);
+      final color = _palette[(t * (_palette.length - 1)).round()];
+      paint.color = color.withValues(alpha: dark ? 0.34 : 0.30);
+      final rect = Rect.fromLTWH(
+        dx * cellW + 1.5,
+        dy * cellH + 1.5,
+        cellW - 3,
+        cellH - 3,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(5)),
+        paint,
+      );
+    }
+    // Fade the mosaic into the card at the bottom edge.
+    final fade = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Colors.transparent,
+          dark ? const Color(0xFF171B24) : Colors.white,
+        ],
+        stops: const [0.55, 1],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, fade);
+  }
+
+  @override
+  bool shouldRepaint(_MosaicPainter oldDelegate) =>
+      oldDelegate.dark != dark || oldDelegate.scrambled != scrambled;
 }

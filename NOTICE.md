@@ -42,3 +42,10 @@ SOFTWARE.
 - PicEncrypt：密钥需显式填写（默认 0.666）；上游工具函数在密钥解析失败时有内部兜底值，
   本项目改为直接校验报错，避免用错密钥还不自知。
 - 字符串密钥按 UTF-8 编码参与 MD5（与 Android / 现代桌面 JVM 默认字符集一致）。
+
+界面液态玻璃材质由开源包 real_liquid_glass 提供（iOS 26+ 宿主系统
+UIGlassEffect，其他平台为 Flutter 毛玻璃回退）：
+
+- 上游项目：real_liquid_glass 0.3.0
+- 上游仓库：https://github.com/kiddo4/real_liquid_glass
+- 上游许可：MIT License，Copyright (c) 2026 Taiwo Olanrewaju
