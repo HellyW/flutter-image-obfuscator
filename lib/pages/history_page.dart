@@ -9,6 +9,7 @@ import '../obfuscation/obfuscation.dart';
 import '../services/history_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/about_sheet.dart';
+import '../widgets/compare_slider.dart';
 import '../widgets/glass.dart';
 
 /// Local history: every in-app process, newest first. Stored only on
@@ -541,7 +542,6 @@ class _HistoryDetailPage extends StatefulWidget {
 }
 
 class _HistoryDetailPageState extends State<_HistoryDetailPage> {
-  bool _showOriginal = false;
   Uint8List? _sourceBytes;
   Uint8List? _resultBytes;
   bool _busy = false;
@@ -697,7 +697,6 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
   @override
   Widget build(BuildContext context) {
     final topInset = MediaQuery.paddingOf(context).top;
-    final bytes = _showOriginal ? _sourceBytes : _resultBytes;
     final encrypt = _entry.mode == ProcessMode.encrypt;
     return Scaffold(
       body: Stack(
@@ -730,60 +729,21 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
                       borderRadius: BorderRadius.circular(
                         AppTokens.radiusStage,
                       ),
-                      child: Stack(
-                        children: [
-                          AspectRatio(
-                            aspectRatio:
-                                (_entry.resultWidth > 0 &&
-                                            _entry.resultHeight > 0
-                                        ? _entry.resultWidth /
-                                              _entry.resultHeight
-                                        : 4 / 3)
-                                    .clamp(0.72, 1.75),
-                            child: bytes == null
-                                ? const Center(
-                                    child: CircularProgressIndicator(),
-                                  )
-                                : Image.memory(
-                                    bytes,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 1080,
-                                    errorBuilder:
-                                        (context, error, stackTrace) =>
-                                            ColoredBox(
-                                              color: AppColors.surfaceMuted(
-                                                context,
-                                              ),
-                                              child: Icon(
-                                                Icons.broken_image_rounded,
-                                                size: 40,
-                                                color: AppColors.secondaryLabel(
-                                                  context,
-                                                ),
-                                              ),
-                                            ),
-                                  ),
-                          ),
-                          Positioned(
-                            top: 12,
-                            left: 12,
-                            child: GlassSurface(
-                              capsule: true,
-                              padding: const EdgeInsets.all(3),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _segment(context, '结果', !_showOriginal, () {
-                                    setState(() => _showOriginal = false);
-                                  }),
-                                  _segment(context, '原图', _showOriginal, () {
-                                    setState(() => _showOriginal = true);
-                                  }),
-                                ],
+                      child: AspectRatio(
+                        aspectRatio:
+                            (_entry.resultWidth > 0 && _entry.resultHeight > 0
+                                    ? _entry.resultWidth / _entry.resultHeight
+                                    : 4 / 3)
+                                .clamp(0.72, 1.75),
+                        child: _sourceBytes == null || _resultBytes == null
+                            ? const Center(child: CircularProgressIndicator())
+                            : CompareSlider(
+                                originalBytes: _sourceBytes!,
+                                resultBytes: _resultBytes!,
+                                originalLabel: encrypt ? '原图' : '混淆图',
+                                resultLabel: encrypt ? '混淆图' : '还原图',
+                                fit: BoxFit.cover,
                               ),
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                   ),
@@ -886,37 +846,6 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _segment(
-    BuildContext context,
-    String label,
-    bool selected,
-    VoidCallback onTap,
-  ) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: AnimatedContainer(
-        duration: AppTokens.motionFast,
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-        decoration: BoxDecoration(
-          gradient: selected ? AppTokens.accentGradient : null,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: selected ? Colors.white : AppColors.label(context),
-          ),
-        ),
       ),
     );
   }

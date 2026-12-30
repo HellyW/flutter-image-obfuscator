@@ -11,11 +11,14 @@ import 'package:share_plus/share_plus.dart';
 
 import '../obfuscation/obfuscation.dart';
 import '../services/history_store.dart';
+import '../services/param_preset.dart';
+import '../services/settings_store.dart';
 import '../services/platform_bridge.dart';
 import '../services/processor.dart';
 import '../theme/app_theme.dart';
 import '../widgets/about_sheet.dart';
 import '../widgets/algorithm_preview.dart';
+import '../widgets/compare_slider.dart';
 import '../widgets/glass.dart';
 import '../widgets/pixel_morph.dart';
 import 'history_page.dart';
@@ -37,6 +40,16 @@ class _Item {
   int? resultHeight;
   String? resultSignature;
   _ItemStatus status = _ItemStatus.idle;
+
+  /// Auto-recognition candidates for this item, best first.
+  List<RecognisedCandidate>? candidates;
+  int candidateIndex = 0;
+  bool candidatesReliable = true;
+
+  /// The algorithm/options that actually produced [resultBytes]
+  /// (in auto mode this is the chosen candidate, not the card UI).
+  ObfuscationAlgorithm? appliedAlgorithm;
+  ObfuscationOptions? appliedOptions;
   String? errorMessage;
 
   bool get hasResult => resultBytes != null;
@@ -61,6 +74,13 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   ProcessMode _mode = ProcessMode.encrypt;
   ObfuscationAlgorithm _algorithm = ObfuscationAlgorithm.tomato;
+
+  /// Decrypt-only: trial every common parameter set and pick the
+  /// most natural result (see recognizer.dart).
+  bool _autoRecognize = false;
+  bool _recognising = false;
+  List<ParamPreset> _userPresets = [];
+  Timer? _saveTimer;
   int _tomatoTimes = 1;
   final _logisticKeyController = TextEditingController(text: '0.666');
   final _stringKeyController = TextEditingController(text: '0.666');
@@ -89,6 +109,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     PlatformBridge.onEntry(_applyEntry);
+    unawaited(_restoreSettings());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final entry = await PlatformBridge.initialEntry();
       if (entry != null && mounted) _applyEntry(entry);
@@ -155,6 +176,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _saveTimer?.cancel();
     _logisticKeyController.dispose();
     _stringKeyController.dispose();
     _animSource?.dispose();
@@ -162,9 +184,56 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  String get _signature =>
-      '${_mode.name}|${_algorithm.name}|$_tomatoTimes|'
-      '${_logisticKeyController.text.trim()}|${_stringKeyController.text}';
+  bool get _autoActive => _autoRecognize && _mode == ProcessMode.decrypt;
+
+  String get _signature => _autoActive
+      ? 'auto|decrypt'
+      : '${_mode.name}|${_algorithm.name}|$_tomatoTimes|'
+            '${_logisticKeyController.text.trim()}|${_stringKeyController.text}';
+
+  /// Restores last-used parameters and user presets from local
+  /// storage. Failures (e.g. no platform channel in tests) keep
+  /// the defaults.
+  Future<void> _restoreSettings() async {
+    try {
+      final last = await SettingsStore.instance.lastUsed();
+      final presets = await SettingsStore.instance.presets();
+      if (!mounted) return;
+      setState(() {
+        _userPresets = presets;
+        if (last != null && _items.isEmpty) {
+          _mode = last.mode;
+          _algorithm = last.algorithm;
+          _tomatoTimes = last.tomatoTimes.clamp(1, 99);
+          _logisticKeyController.text = last.logisticKeyText;
+          _stringKeyController.text = last.stringKey;
+        }
+      });
+    } catch (_) {
+      // Defaults stay.
+    }
+  }
+
+  /// Persists the current parameters as last-used, debounced so
+  /// key typing does not write on every character.
+  void _persistLastUsed() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 500), () {
+      unawaited(
+        SettingsStore.instance
+            .saveLastUsed(
+              LastUsedParams(
+                mode: _mode,
+                algorithm: _algorithm,
+                tomatoTimes: _tomatoTimes,
+                logisticKeyText: _logisticKeyController.text,
+                stringKey: _stringKeyController.text,
+              ),
+            )
+            .then<void>((_) {}, onError: (_) {}),
+      );
+    });
+  }
 
   bool _isStale(_Item item) =>
       item.hasResult && item.resultSignature != _signature;
@@ -344,8 +413,181 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  /// Parameters the user actually uses (presets + recent history),
+  /// fed into auto-recognition ahead of the generic defaults.
+  Future<List<(ObfuscationAlgorithm, int, double, String)>>
+  _userParams() async {
+    final seen = <String>{};
+    final result = <(ObfuscationAlgorithm, int, double, String)>[];
+    void add(
+      ObfuscationAlgorithm algorithm,
+      int times,
+      double logistic,
+      String string,
+    ) {
+      final key = '${algorithm.name}|$times|$logistic|$string';
+      if (seen.add(key)) result.add((algorithm, times, logistic, string));
+    }
+
+    for (final preset in _userPresets) {
+      add(
+        preset.algorithm,
+        preset.tomatoTimes,
+        preset.logisticKey,
+        preset.stringKey,
+      );
+    }
+    try {
+      for (final entry in await HistoryStore.instance.list()) {
+        add(
+          entry.algorithm,
+          entry.tomatoTimes,
+          entry.logisticKey,
+          entry.stringKey,
+        );
+        if (result.length >= 8) break;
+      }
+    } catch (_) {
+      // History unavailable: defaults still apply.
+    }
+    return result;
+  }
+
+  /// Processes [item] with recognition candidate [index], records
+  /// history with the candidate's real parameters.
+  Future<bool> _applyCandidate(_Item item, int index) async {
+    final candidates = item.candidates;
+    if (candidates == null || index >= candidates.length) return false;
+    final candidate = candidates[index];
+    setState(() {
+      item.candidateIndex = index;
+      item.status = _ItemStatus.processing;
+      item.errorMessage = null;
+    });
+    try {
+      final result = await processInIsolate(
+        ProcessRequest(
+          sourceBytes: item.sourceBytes,
+          algorithm: candidate.algorithm,
+          mode: ProcessMode.decrypt,
+          tomatoTimes: candidate.tomatoTimes,
+          logisticKey: candidate.logisticKey,
+          stringKey: candidate.stringKey,
+        ),
+      );
+      if (!mounted) return false;
+      setState(() {
+        item.resultBytes = result.pngBytes;
+        item.resultWidth = result.resultWidth;
+        item.resultHeight = result.resultHeight;
+        item.sourceWidth = result.sourceWidth;
+        item.sourceHeight = result.sourceHeight;
+        item.resultSignature = _signature;
+        item.appliedAlgorithm = candidate.algorithm;
+        item.appliedOptions = candidate.options;
+        item.status = _ItemStatus.done;
+      });
+      unawaited(
+        HistoryStore.instance
+            .add(
+              mode: ProcessMode.decrypt,
+              algorithm: candidate.algorithm,
+              options: candidate.options,
+              sourceName: item.name,
+              sourceBytes: item.sourceBytes,
+              resultBytes: result.pngBytes,
+              sourceWidth: result.sourceWidth,
+              sourceHeight: result.sourceHeight,
+              resultWidth: result.resultWidth,
+              resultHeight: result.resultHeight,
+            )
+            .then<void>((_) {}, onError: (_) {}),
+      );
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        item.status = _ItemStatus.error;
+        item.errorMessage = e is FormatException ? e.message : '$e';
+      });
+      return false;
+    }
+  }
+
+  /// Auto-recognition flow: recognise each item, apply the best
+  /// candidate; the candidate strip lets the user switch afterwards.
+  Future<void> _processAuto() async {
+    final morphItem = _current;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _busy = true;
+      _recognising = true;
+      _busyDone = 0;
+      _busyTotal = _items.length;
+    });
+    final morphing = morphItem != null && await _startMorph(morphItem);
+    final extra = await _userParams();
+    var failures = 0;
+    for (final item in _items) {
+      if (!mounted) return;
+      setState(() {
+        item.status = _ItemStatus.processing;
+        item.errorMessage = null;
+      });
+      try {
+        final recognised = await recogniseInIsolate(
+          item.sourceBytes,
+          extra: extra,
+        );
+        if (!mounted) return;
+        setState(() {
+          item.candidates = recognised.candidates;
+          item.candidatesReliable = recognised.reliable;
+          item.candidateIndex = 0;
+          _recognising = false;
+        });
+        final ok = await _applyCandidate(item, 0);
+        if (!ok) failures++;
+        if (morphing && identical(item, morphItem) && item.hasResult) {
+          HapticFeedback.lightImpact();
+          await _settleMorph(item.resultBytes!);
+        }
+      } catch (e) {
+        failures++;
+        if (!mounted) return;
+        setState(() {
+          item.status = _ItemStatus.error;
+          item.errorMessage = e is FormatException ? e.message : '$e';
+          _recognising = false;
+        });
+        if (morphing && identical(item, morphItem)) {
+          _completeMorph();
+          _endMorph();
+        }
+      }
+      if (!mounted) return;
+      setState(() => _busyDone++);
+    }
+    if (!mounted) return;
+    if (_animating) _endMorph();
+    setState(() {
+      _busy = false;
+      _recognising = false;
+    });
+    final current = _current;
+    if (failures > 0) {
+      _showMessage('$failures 张处理失败，详情见图片下方');
+    } else if (current != null && !current.candidatesReliable) {
+      _showMessage('没找到明显匹配：参数可能不在候选集，或图片已被压缩');
+    }
+  }
+
   Future<void> _processAll() async {
     if (_items.isEmpty || _busy) return;
+    if (_autoActive) {
+      await _processAuto();
+      return;
+    }
     final options = _readOptions();
     if (options == null) return;
     final signature = _signature;
@@ -383,6 +625,8 @@ class _HomePageState extends State<HomePage> {
           item.sourceWidth = result.sourceWidth;
           item.sourceHeight = result.sourceHeight;
           item.resultSignature = signature;
+          item.appliedAlgorithm = _algorithm;
+          item.appliedOptions = options;
           item.status = _ItemStatus.done;
         });
         // Local history cache, fire-and-forget: writes are serialised
@@ -536,6 +780,10 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: AppTokens.spaceMd),
                     Entrance(index: 1, child: _thumbnailStrip(context)),
                   ],
+                  if (_current?.candidates != null && _autoActive) ...[
+                    const SizedBox(height: AppTokens.spaceLg),
+                    Entrance(index: 2, child: _candidateStrip(context)),
+                  ],
                   const SizedBox(height: AppTokens.spaceLg),
                   Entrance(index: 2, child: _algorithmCards(context)),
                   const SizedBox(height: AppTokens.spaceMd),
@@ -685,7 +933,9 @@ class _HomePageState extends State<HomePage> {
                 setState(() {
                   _mode = mode;
                   _showOriginal = false;
+                  if (mode == ProcessMode.encrypt) _autoRecognize = false;
                 });
+                _persistLastUsed();
               },
         child: Center(
           child: Row(
@@ -803,12 +1053,16 @@ class _HomePageState extends State<HomePage> {
   Widget _primaryButton(BuildContext context, bool enabled) {
     final encrypt = _mode == ProcessMode.encrypt;
     final label = _busy
-        ? '${encrypt ? '混淆中' : '解密中'}'
-              '${_busyTotal > 1 ? ' $_busyDone / $_busyTotal' : '…'}'
+        ? _recognising
+              ? '自动识别中…'
+              : '${encrypt ? '混淆中' : '解密中'}'
+                    '${_busyTotal > 1 ? ' $_busyDone / $_busyTotal' : '…'}'
         : _items.isEmpty
         ? '先点图片选择'
         : encrypt
         ? '生成混淆图${_items.length > 1 ? ' · ${_items.length} 张' : ''}'
+        : _autoActive
+        ? '自动识别并还原${_items.length > 1 ? ' · ${_items.length} 张' : ''}'
         : '还原图片${_items.length > 1 ? ' · ${_items.length} 张' : ''}';
     return Pressable(
       enabled: enabled,
@@ -1209,6 +1463,8 @@ class _HomePageState extends State<HomePage> {
   /// algorithm (see AlgorithmPreviews), so the visual character of
   /// every format is visible before choosing.
   Widget _algorithmCards(BuildContext context) {
+    final showAuto = _mode == ProcessMode.decrypt;
+    final count = ObfuscationAlgorithm.values.length + (showAuto ? 1 : 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1217,28 +1473,326 @@ class _HomePageState extends State<HomePage> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             clipBehavior: Clip.none,
-            itemCount: ObfuscationAlgorithm.values.length,
+            itemCount: count,
             separatorBuilder: (context, index) =>
                 const SizedBox(width: AppTokens.spaceMd),
-            itemBuilder: (context, index) =>
-                _algorithmCard(context, ObfuscationAlgorithm.values[index]),
+            itemBuilder: (context, index) {
+              if (showAuto && index == 0) return _autoCard(context);
+              final algorithm =
+                  ObfuscationAlgorithm.values[index - (showAuto ? 1 : 0)];
+              return _algorithmCard(context, algorithm);
+            },
           ),
         ),
         const SizedBox(height: AppTokens.spaceSm),
-        AnimatedSwitcher(
+        Row(
+          children: [
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: AppTokens.motionNormal,
+                child: Align(
+                  key: ValueKey(_autoActive ? 'auto' : _algorithm.name),
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _autoActive
+                        ? '试遍 6 种算法的常用参数，按自然度排序'
+                        : _algorithm.description,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppTokens.spaceSm),
+            Pressable(
+              child: GlassSurface(
+                capsule: true,
+                onTap: _busy ? null : _showPresetSheet,
+                semanticLabel: '参数预设',
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.bookmarks_rounded,
+                      size: 15,
+                      color: AppColors.label(context),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '预设',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.label(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// The auto-recognition card, first in decrypt mode.
+  Widget _autoCard(BuildContext context) {
+    final selected = _autoRecognize;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Pressable(
+      enabled: !_busy,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _busy || selected
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _autoRecognize = true;
+                  _keyError = null;
+                });
+              },
+        child: AnimatedScale(
+          scale: selected && !reduceMotion ? 1.03 : 1,
           duration: AppTokens.motionNormal,
-          child: Align(
-            key: ValueKey(_algorithm),
-            alignment: Alignment.centerLeft,
-            child: Text(
-              _algorithm.description,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
+          curve: AppTokens.motionCurve,
+          child: AnimatedContainer(
+            duration: AppTokens.motionNormal,
+            curve: AppTokens.motionCurve,
+            width: 106,
+            decoration: BoxDecoration(
+              gradient: AppTokens.accentGradient,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: selected
+                    ? AppTokens.accent
+                    : AppColors.hairline(context),
+                width: selected ? 2 : 1,
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: AppTokens.accent.withValues(alpha: 0.38),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ]
+                  : AppColors.softShadow(context),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 74,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const Center(
+                        child: Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 34,
+                          color: Colors.white,
+                        ),
+                      ),
+                      if (selected)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: const BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.check_rounded,
+                              size: 14,
+                              color: AppTokens.accent,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Text(
+                          '自动识别',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '不用知道参数',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.white.withValues(alpha: 0.85),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  /// Recognition candidates for the current item: tap to switch the
+  /// applied result.
+  Widget _candidateStrip(BuildContext context) {
+    final item = _current!;
+    final candidates = item.candidates!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              item.candidatesReliable
+                  ? Icons.auto_fix_high_rounded
+                  : Icons.help_outline_rounded,
+              size: 16,
+              color: AppColors.secondaryLabel(context),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                item.candidatesReliable
+                    ? '识别结果（点按可切换候选）'
+                    : '没找到明显匹配，参数可能不在候选集或图片已被压缩',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        SizedBox(
+          height: 118,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            itemCount: candidates.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: AppTokens.spaceSm),
+            itemBuilder: (context, index) =>
+                _candidateCard(context, item, index),
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _candidateCard(BuildContext context, _Item item, int index) {
+    final candidate = item.candidates![index];
+    final selected = index == item.candidateIndex && item.hasResult;
+    return Pressable(
+      enabled: !_busy,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _busy || selected
+            ? null
+            : () async {
+                HapticFeedback.selectionClick();
+                setState(() => _busy = true);
+                await _applyCandidate(item, index);
+                if (mounted) setState(() => _busy = false);
+              },
+        child: AnimatedContainer(
+          duration: AppTokens.motionNormal,
+          curve: AppTokens.motionCurve,
+          width: 96,
+          decoration: BoxDecoration(
+            color: AppColors.surface(context),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected ? AppTokens.accent : AppColors.hairline(context),
+              width: selected ? 2 : 1,
+            ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: AppTokens.accent.withValues(alpha: 0.35),
+                      blurRadius: 16,
+                      offset: const Offset(0, 5),
+                    ),
+                  ]
+                : AppColors.softShadow(context),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(17),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 58,
+                  child: candidate.previewPng == null
+                      ? ColoredBox(color: AppColors.surfaceMuted(context))
+                      : Image.memory(
+                          candidate.previewPng!,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                        ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 5, 8, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          candidate.algorithm.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.label(context),
+                          ),
+                        ),
+                        Text(
+                          '${candidate.paramLabel} · 置信 ${candidate.confidence}%',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: AppColors.secondaryLabel(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1252,7 +1806,7 @@ class _HomePageState extends State<HomePage> {
   };
 
   Widget _algorithmCard(BuildContext context, ObfuscationAlgorithm algorithm) {
-    final selected = algorithm == _algorithm;
+    final selected = algorithm == _algorithm && !_autoActive;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Pressable(
       enabled: !_busy,
@@ -1264,8 +1818,10 @@ class _HomePageState extends State<HomePage> {
                 HapticFeedback.selectionClick();
                 setState(() {
                   _algorithm = algorithm;
+                  _autoRecognize = false;
                   _keyError = null;
                 });
+                _persistLastUsed();
               },
         child: AnimatedScale(
           scale: selected && !reduceMotion ? 1.03 : 1,
@@ -1372,7 +1928,30 @@ class _HomePageState extends State<HomePage> {
     return GlassSurface(
       radius: AppTokens.radiusCard,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: _keyEditor(context),
+      child: _autoActive
+          ? Row(
+              children: [
+                Icon(
+                  Icons.auto_fix_high_rounded,
+                  size: 19,
+                  color: AppColors.secondaryLabel(context),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '无需填密钥：自动试遍常用参数，识别后可切换候选',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.label(context),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : _keyEditor(context),
     );
   }
 
@@ -1409,7 +1988,10 @@ class _HomePageState extends State<HomePage> {
               context,
               icon: Icons.remove_rounded,
               enabled: !_busy && _tomatoTimes > 1,
-              onTap: () => setState(() => _tomatoTimes--),
+              onTap: () {
+                setState(() => _tomatoTimes--);
+                _persistLastUsed();
+              },
             ),
             SizedBox(
               width: 34,
@@ -1427,7 +2009,10 @@ class _HomePageState extends State<HomePage> {
               context,
               icon: Icons.add_rounded,
               enabled: !_busy && _tomatoTimes < 99,
-              onTap: () => setState(() => _tomatoTimes++),
+              onTap: () {
+                setState(() => _tomatoTimes++);
+                _persistLastUsed();
+              },
             ),
           ],
         );
@@ -1519,7 +2104,10 @@ class _HomePageState extends State<HomePage> {
                   isDense: true,
                   contentPadding: EdgeInsets.zero,
                 ),
-                onChanged: (_) => setState(() => _keyError = null),
+                onChanged: (_) {
+                  setState(() => _keyError = null);
+                  _persistLastUsed();
+                },
               ),
             ],
           ),
@@ -1597,12 +2185,9 @@ class _HomePageState extends State<HomePage> {
             children: [
               _actionChip(
                 context,
-                icon: Icons.zoom_in_rounded,
-                label: '查看',
-                onTap: () => _viewImage(
-                  _showOriginal ? item.name : item.outputName(_mode),
-                  _showOriginal ? item.sourceBytes : item.resultBytes!,
-                ),
+                icon: Icons.compare_rounded,
+                label: '对比查看',
+                onTap: () => _viewCompare(item),
               ),
               _actionChip(
                 context,
@@ -1684,6 +2269,266 @@ class _HomePageState extends State<HomePage> {
     return parts.join(' · ');
   }
 
+  // --------------------------------------------------------------- presets
+
+  void _applyPreset(ParamPreset preset) {
+    setState(() {
+      _mode = preset.mode;
+      _algorithm = preset.algorithm;
+      _autoRecognize = false;
+      _tomatoTimes = preset.tomatoTimes.clamp(1, 99);
+      _logisticKeyController.text = '${preset.logisticKey}';
+      _stringKeyController.text = preset.stringKey;
+      _keyError = null;
+      _showOriginal = false;
+    });
+    _persistLastUsed();
+  }
+
+  /// Current UI parameters as a preset, or null when the key field
+  /// is invalid (the error is shown inline).
+  ParamPreset? _currentAsPreset(String name) {
+    final options = _readOptions();
+    if (options == null) return null;
+    return ParamPreset(
+      id: 'current',
+      name: name,
+      mode: _mode,
+      algorithm: _algorithm,
+      tomatoTimes: options.tomatoTimes,
+      logisticKey: options.logisticKey,
+      stringKey: options.stringKey,
+    );
+  }
+
+  Future<void> _showPresetSheet() async {
+    HapticFeedback.lightImpact();
+    await showGlassSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final presets = [...builtinPresets, ..._userPresets];
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('参数预设', style: Theme.of(context).textTheme.headlineSmall),
+                const SizedBox(height: AppTokens.spaceSm),
+                Text(
+                  '点按套用。预设只存在本机；参数口令包含密钥明文，只发给信任的人。',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: AppColors.secondaryLabel(context)),
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final preset in presets)
+                        _presetRow(
+                          context,
+                          preset,
+                          onApply: () {
+                            Navigator.of(context).pop();
+                            _applyPreset(preset);
+                            _showMessage('已套用预设「${preset.name}」');
+                          },
+                          onDelete: preset.builtin
+                              ? null
+                              : () async {
+                                  await SettingsStore.instance.deletePreset(
+                                    preset.id,
+                                  );
+                                  final updated = await SettingsStore.instance
+                                      .presets();
+                                  if (!mounted) return;
+                                  setState(() => _userPresets = updated);
+                                  setSheetState(() {});
+                                },
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                Wrap(
+                  spacing: AppTokens.spaceSm,
+                  runSpacing: AppTokens.spaceSm,
+                  children: [
+                    _actionChip(
+                      context,
+                      icon: Icons.bookmark_add_rounded,
+                      label: '保存当前为预设',
+                      onTap: () async {
+                        final saved = await _saveCurrentPreset(context);
+                        if (saved) setSheetState(() {});
+                      },
+                    ),
+                    _actionChip(
+                      context,
+                      icon: Icons.copy_rounded,
+                      label: '复制参数口令',
+                      onTap: () async {
+                        final current = _currentAsPreset('口令参数');
+                        if (current == null) return;
+                        final token = encodeParamToken(
+                          mode: current.mode,
+                          algorithm: current.algorithm,
+                          tomatoTimes: current.tomatoTimes,
+                          logisticKey: current.logisticKey,
+                          stringKey: current.stringKey,
+                        );
+                        await Clipboard.setData(
+                          ClipboardData(
+                            text: '混淆图参数口令（含密钥，粘贴到「混淆图」预设里应用）：$token',
+                          ),
+                        );
+                        _showMessage('参数口令已复制（含密钥明文）');
+                      },
+                    ),
+                    _actionChip(
+                      context,
+                      icon: Icons.content_paste_rounded,
+                      label: '粘贴口令应用',
+                      onTap: () async {
+                        final data = await Clipboard.getData(
+                          Clipboard.kTextPlain,
+                        );
+                        final preset = data?.text == null
+                            ? null
+                            : decodeParamToken(data!.text!);
+                        if (preset == null) {
+                          _showMessage('剪贴板里没有有效的参数口令');
+                          return;
+                        }
+                        if (!context.mounted) return;
+                        Navigator.of(context).pop();
+                        _applyPreset(preset);
+                        _showMessage('已应用口令参数：${preset.subtitle}');
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _presetRow(
+    BuildContext context,
+    ParamPreset preset, {
+    required VoidCallback onApply,
+    required VoidCallback? onDelete,
+  }) {
+    return Pressable(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onApply,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  gradient: AppTokens.accentGradient,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  preset.builtin
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_outline_rounded,
+                  size: 22,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: AppTokens.spaceMd),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      preset.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.label(context),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      preset.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (onDelete != null)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onDelete,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 20,
+                      color: AppColors.secondaryLabel(context),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _saveCurrentPreset(BuildContext sheetContext) async {
+    final current = _currentAsPreset('');
+    if (current == null) return false;
+    final controller = TextEditingController(
+      text: '${current.algorithm.displayName} ${current.paramLabel}',
+    );
+    final name = await showDialog<String>(
+      context: sheetContext,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('保存为预设'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '预设名称'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || !mounted) return false;
+    await SettingsStore.instance.addPreset(name: name, params: current);
+    final updated = await SettingsStore.instance.presets();
+    if (!mounted) return false;
+    setState(() => _userPresets = updated);
+    _showMessage('预设「$name」已保存');
+    return true;
+  }
+
   // --------------------------------------------------------------- history
 
   void _openHistory() {
@@ -1702,6 +2547,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _mode = entry.mode;
       _algorithm = entry.algorithm;
+      _autoRecognize = false;
       _tomatoTimes = entry.tomatoTimes;
       _logisticKeyController.text = '${entry.logisticKey}';
       _stringKeyController.text = entry.stringKey;
@@ -1713,6 +2559,7 @@ class _HomePageState extends State<HomePage> {
       _selected = _items.length - 1;
       _showOriginal = false;
     });
+    _persistLastUsed();
     _showMessage('已载入历史图片，参数已恢复');
   }
 
@@ -1872,7 +2719,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _viewImage(String title, Uint8List bytes) {
+  void _viewCompare(_Item item) {
+    final encrypt = _mode == ProcessMode.encrypt;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => Scaffold(
@@ -1880,10 +2728,11 @@ class _HomePageState extends State<HomePage> {
           body: Stack(
             fit: StackFit.expand,
             children: [
-              InteractiveViewer(
-                minScale: 0.5,
-                maxScale: 8,
-                child: Center(child: Image.memory(bytes)),
+              CompareSlider(
+                originalBytes: item.sourceBytes,
+                resultBytes: item.resultBytes!,
+                originalLabel: encrypt ? '原图' : '混淆图',
+                resultLabel: encrypt ? '混淆图' : '还原图',
               ),
               Positioned(
                 top: MediaQuery.paddingOf(context).top + 10,
@@ -1899,7 +2748,7 @@ class _HomePageState extends State<HomePage> {
                           vertical: 12,
                         ),
                         child: Text(
-                          title,
+                          item.outputName(_mode),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
