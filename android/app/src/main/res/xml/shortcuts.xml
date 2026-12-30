@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="obfuscate_latest_screenshot"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/shortcut_obfuscate_screenshot_short"
+        android:shortcutLongLabel="@string/shortcut_obfuscate_screenshot_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="imageobfuscator://open?mode=encrypt&amp;entry=latestScreenshot"
+            android:targetPackage="com.hellyw.image_obfuscator"
+            android:targetClass="com.hellyw.image_obfuscator.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="decrypt_clipboard_image"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/shortcut_decrypt_clipboard_short"
+        android:shortcutLongLabel="@string/shortcut_decrypt_clipboard_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="imageobfuscator://open?mode=decrypt&amp;entry=clipboard"
+            android:targetPackage="com.hellyw.image_obfuscator"
+            android:targetClass="com.hellyw.image_obfuscator.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

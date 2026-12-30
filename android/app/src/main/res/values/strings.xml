@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">混淆图</string>
+    <string name="shortcut_obfuscate_screenshot_short">混淆最新截屏</string>
+    <string name="shortcut_obfuscate_screenshot_long">混淆最新截屏</string>
+    <string name="shortcut_decrypt_clipboard_short">解密剪贴板图片</string>
+    <string name="shortcut_decrypt_clipboard_long">解密剪贴板图片</string>
+</resources>
