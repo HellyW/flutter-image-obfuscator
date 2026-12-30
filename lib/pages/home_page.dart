@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -12,9 +13,13 @@ import '../obfuscation/obfuscation.dart';
 import '../services/platform_bridge.dart';
 import '../services/processor.dart';
 import '../theme/app_theme.dart';
+import '../widgets/algorithm_preview.dart';
 import '../widgets/glass.dart';
+import '../widgets/pixel_morph.dart';
 
 enum _ItemStatus { idle, processing, done, error }
+
+enum _Source { album, files, screenshot, clipboard, clear }
 
 class _Item {
   _Item({required this.name, required this.sourceBytes});
@@ -40,6 +45,9 @@ class _Item {
   }
 }
 
+/// Single-screen flow, kept deliberately spare: mode capsule, image
+/// stage (tap to pick), one compact algorithm + key row, floating
+/// glass action bar. Everything explanatory lives in the about sheet.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -56,9 +64,23 @@ class _HomePageState extends State<HomePage> {
   String? _keyError;
 
   final List<_Item> _items = [];
+  int _selected = 0;
+  bool _showOriginal = false;
   bool _busy = false;
   int _busyDone = 0;
   int _busyTotal = 0;
+
+  // Pixel-morph animation state (selected item only; the rest of a
+  // batch reports through the progress bar / thumbnails).
+  bool _animating = false;
+  _Item? _animItem;
+  ui.Image? _animSource;
+  ui.Image? _animResult;
+  DateTime? _animStartedAt;
+  Completer<void>? _animDone;
+
+  _Item? get _current =>
+      _items.isEmpty ? null : _items[_selected.clamp(0, _items.length - 1)];
 
   @override
   void initState() {
@@ -70,9 +92,8 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  /// Applies an external entry: share-sheet images, an app shortcut or
-  /// the imageobfuscator:// URL scheme. The image is preloaded and the
-  /// user stays on the mode/algorithm selection to process in one tap.
+  /// External entry: share-sheet images, an app shortcut or the
+  /// imageobfuscator:// URL scheme. Preloads and waits for one tap.
   Future<void> _applyEntry(ExternalEntry entry) async {
     if (!mounted) return;
     if (entry.mode == 'encrypt' || entry.mode == 'decrypt') {
@@ -133,6 +154,8 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _logisticKeyController.dispose();
     _stringKeyController.dispose();
+    _animSource?.dispose();
+    _animResult?.dispose();
     super.dispose();
   }
 
@@ -147,10 +170,15 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _addItems(List<({String name, Uint8List bytes})> picked) async {
     if (picked.isEmpty) return;
+    final wasEmpty = _items.isEmpty;
     final newItems = [
       for (final p in picked) _Item(name: p.name, sourceBytes: p.bytes),
     ];
-    setState(() => _items.addAll(newItems));
+    setState(() {
+      _items.addAll(newItems);
+      if (wasEmpty) _selected = 0;
+      _showOriginal = false;
+    });
     for (final item in newItems) {
       try {
         final codec = await ui.instantiateImageCodec(item.sourceBytes);
@@ -163,7 +191,7 @@ class _HomePageState extends State<HomePage> {
         frame.image.dispose();
         codec.dispose();
       } catch (_) {
-        // Dimensions are cosmetic here; decoding errors surface on process.
+        // Dimensions are cosmetic; decoding errors surface on process.
       }
     }
   }
@@ -227,17 +255,105 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<ui.Image?> _decodeStageImage(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 720);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      return frame.image;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Starts the tile morph for [item] in parallel with processing.
+  /// Returns false when the animation should not run (reduce motion
+  /// or an undecodable preview).
+  Future<bool> _startMorph(_Item item) async {
+    if (MediaQuery.disableAnimationsOf(context)) return false;
+    final source = await _decodeStageImage(item.sourceBytes);
+    if (source == null || !mounted) {
+      source?.dispose();
+      return false;
+    }
+    _animSource?.dispose();
+    _animResult?.dispose();
+    setState(() {
+      _animating = true;
+      _animItem = item;
+      _animSource = source;
+      _animResult = null;
+      _animStartedAt = DateTime.now();
+      _animDone = Completer<void>();
+      _showOriginal = false;
+    });
+    return true;
+  }
+
+  /// Hands the finished result to the morph; it settles the tiles onto
+  /// it. A minimum on-stage time keeps fast results from flashing by.
+  Future<void> _settleMorph(Uint8List resultBytes) async {
+    final started = _animStartedAt;
+    if (started != null) {
+      final elapsed = DateTime.now().difference(started);
+      const minimum = Duration(milliseconds: 1050);
+      if (elapsed < minimum) await Future<void>.delayed(minimum - elapsed);
+    }
+    final image = await _decodeStageImage(resultBytes);
+    if (!mounted || !_animating) {
+      image?.dispose();
+      _completeMorph();
+      return;
+    }
+    if (image == null) {
+      _endMorph();
+      return;
+    }
+    setState(() => _animResult = image);
+    await _animDone?.future;
+  }
+
+  void _completeMorph() {
+    final done = _animDone;
+    if (done != null && !done.isCompleted) done.complete();
+  }
+
+  void _onMorphSettled() {
+    _completeMorph();
+    _endMorph();
+  }
+
+  void _endMorph() {
+    if (!mounted) return;
+    final source = _animSource;
+    final result = _animResult;
+    setState(() {
+      _animating = false;
+      _animItem = null;
+      _animSource = null;
+      _animResult = null;
+      _animStartedAt = null;
+    });
+    // Dispose after the painter has left the tree.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      source?.dispose();
+      result?.dispose();
+    });
+  }
+
   Future<void> _processAll() async {
     if (_items.isEmpty || _busy) return;
     final options = _readOptions();
     if (options == null) return;
     final signature = _signature;
+    final morphItem = _current;
     HapticFeedback.mediumImpact();
     setState(() {
       _busy = true;
       _busyDone = 0;
       _busyTotal = _items.length;
     });
+    final morphing = morphItem != null && await _startMorph(morphItem);
     var failures = 0;
     for (final item in _items) {
       if (!mounted) return;
@@ -266,6 +382,10 @@ class _HomePageState extends State<HomePage> {
           item.resultSignature = signature;
           item.status = _ItemStatus.done;
         });
+        if (morphing && identical(item, morphItem)) {
+          HapticFeedback.lightImpact();
+          await _settleMorph(result.pngBytes);
+        }
       } catch (e) {
         failures++;
         if (!mounted) return;
@@ -273,14 +393,19 @@ class _HomePageState extends State<HomePage> {
           item.status = _ItemStatus.error;
           item.errorMessage = e is FormatException ? e.message : '$e';
         });
+        if (morphing && identical(item, morphItem)) {
+          _completeMorph();
+          _endMorph();
+        }
       }
       if (!mounted) return;
       setState(() => _busyDone++);
     }
     if (!mounted) return;
+    if (_animating) _endMorph();
     setState(() => _busy = false);
     if (failures > 0) {
-      _showMessage('$failures 张处理失败，详情见列表');
+      _showMessage('$failures 张处理失败，详情见图片下方');
     }
   }
 
@@ -380,25 +505,32 @@ class _HomePageState extends State<HomePage> {
               child: ListView(
                 padding: EdgeInsets.fromLTRB(
                   AppTokens.pageInset,
-                  topInset + 84,
+                  topInset + 82,
                   AppTokens.pageInset,
-                  168,
+                  150,
                 ),
                 children: [
-                  Entrance(index: 0, child: _header(context)),
-                  const SizedBox(height: AppTokens.spaceXl),
-                  Entrance(index: 1, child: _imageSection(context)),
+                  Entrance(index: 0, child: _stage(context)),
+                  if (_items.length > 1) ...[
+                    const SizedBox(height: AppTokens.spaceMd),
+                    Entrance(index: 1, child: _thumbnailStrip(context)),
+                  ],
                   const SizedBox(height: AppTokens.spaceLg),
-                  Entrance(index: 2, child: _sourceRow(context)),
-                  const SizedBox(height: AppTokens.spaceXxl),
-                  Entrance(index: 3, child: _algorithmSection(context)),
-                  const SizedBox(height: AppTokens.spaceXl),
-                  Entrance(index: 4, child: _keySection(context)),
-                  const SizedBox(height: AppTokens.spaceLg),
-                  Entrance(index: 5, child: _losslessNote(context)),
-                  if (doneCount > 1) ...[
+                  Entrance(index: 2, child: _algorithmCards(context)),
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Entrance(index: 3, child: _keyRow(context)),
+                  if (_keyError != null) ...[
+                    const SizedBox(height: AppTokens.spaceSm),
+                    Text(
+                      _keyError!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  if (_current != null) ...[
                     const SizedBox(height: AppTokens.spaceLg),
-                    _batchActions(context),
+                    Entrance(index: 4, child: _itemFooter(context, _current!)),
                   ],
                 ],
               ),
@@ -528,7 +660,10 @@ class _HomePageState extends State<HomePage> {
             ? null
             : () {
                 HapticFeedback.selectionClick();
-                setState(() => _mode = mode);
+                setState(() {
+                  _mode = mode;
+                  _showOriginal = false;
+                });
               },
         child: Center(
           child: Row(
@@ -572,15 +707,13 @@ class _HomePageState extends State<HomePage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_busy) ...[
+                  if (_busy && _busyTotal > 1) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(999),
                         child: LinearProgressIndicator(
-                          value: _busyTotal == 0
-                              ? null
-                              : _busyDone / _busyTotal,
+                          value: _busyDone / _busyTotal,
                           minHeight: 5,
                         ),
                       ),
@@ -646,11 +779,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _primaryButton(BuildContext context, bool enabled) {
+    final encrypt = _mode == ProcessMode.encrypt;
     final label = _busy
-        ? '处理中 $_busyDone / $_busyTotal'
+        ? '${encrypt ? '混淆中' : '解密中'}'
+              '${_busyTotal > 1 ? ' $_busyDone / $_busyTotal' : '…'}'
         : _items.isEmpty
-        ? '先选择图片'
-        : _mode == ProcessMode.encrypt
+        ? '先点图片选择'
+        : encrypt
         ? '生成混淆图${_items.length > 1 ? ' · ${_items.length} 张' : ''}'
         : '还原图片${_items.length > 1 ? ' · ${_items.length} 张' : ''}';
     return Pressable(
@@ -696,9 +831,7 @@ class _HomePageState extends State<HomePage> {
                   )
                 else
                   Icon(
-                    _mode == ProcessMode.encrypt
-                        ? Icons.blur_on_rounded
-                        : Icons.lock_open_rounded,
+                    encrypt ? Icons.blur_on_rounded : Icons.lock_open_rounded,
                     size: 20,
                     color: enabled
                         ? Colors.white
@@ -723,366 +856,754 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // ---------------------------------------------------------------- header
+  // ----------------------------------------------------------------- stage
 
-  Widget _header(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _stage(BuildContext context) {
+    final item = _current;
+    final aspect = item?.sourceWidth != null && item!.sourceHeight != null
+        ? (item.sourceWidth! / item.sourceHeight!).clamp(0.72, 1.75)
+        : 4 / 3;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Cap the stage height so the algorithm cards stay on the
+        // first screen even on wide / tall windows.
+        final maxHeight = 440.0;
+        var width = constraints.maxWidth;
+        var height = width / aspect;
+        if (height > maxHeight) {
+          height = maxHeight;
+          width = height * aspect;
+        }
+        return Center(
+          child: Container(
+            width: width,
+            height: height,
+            decoration: BoxDecoration(
+              color: AppColors.surface(context),
+              borderRadius: BorderRadius.circular(AppTokens.radiusStage),
+              border: Border.all(color: AppColors.hairline(context)),
+              boxShadow: AppColors.softShadow(context),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppTokens.radiusStage),
+              child: item == null
+                  ? _emptyStage(context)
+                  : _itemStage(context, item),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Empty stage: mosaic artwork, tap anywhere to choose a source.
+  Widget _emptyStage(BuildContext context) {
     final encrypt = _mode == ProcessMode.encrypt;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _busy ? null : _showSourceSheet,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomPaint(
+            painter: _MosaicPainter(
+              dark: AppColors.isDark(context),
+              scrambled: encrypt,
+            ),
+          ),
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Pressable(
+                  child: GlassSurface(
+                    capsule: true,
+                    child: SizedBox(
+                      width: 68,
+                      height: 68,
+                      child: Icon(
+                        Icons.add_photo_alternate_rounded,
+                        size: 31,
+                        color: AppColors.label(context),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                GlassSurface(
+                  capsule: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    encrypt ? '点此选图，开始混淆' : '点此选混淆图，开始还原',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.label(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _itemStage(BuildContext context, _Item item) {
+    final morphing = _animating && identical(_animItem, item);
+    final stale = _isStale(item);
+    final showResult = item.hasResult && !stale && !_showOriginal;
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Row(
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: const BoxDecoration(
-                color: Color(0xFF22C55E),
-                shape: BoxShape.circle,
+        if (morphing && _animSource != null)
+          ColoredBox(
+            color: AppColors.isDark(context)
+                ? const Color(0xFF0B0E14)
+                : const Color(0xFFE8EDF4),
+            child: PixelMorphView(
+              sourceImage: _animSource!,
+              resultImage: _animResult,
+              encrypt: _mode == ProcessMode.encrypt,
+              onSettled: _onMorphSettled,
+            ),
+          )
+        else
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _busy ? null : _showSourceSheet,
+            child: Image.memory(
+              showResult ? item.resultBytes! : item.sourceBytes,
+              fit: BoxFit.cover,
+              cacheWidth: 1080,
+              errorBuilder: (context, error, stackTrace) => ColoredBox(
+                color: AppColors.surfaceMuted(context),
+                child: Icon(
+                  Icons.broken_image_rounded,
+                  size: 40,
+                  color: AppColors.secondaryLabel(context),
+                ),
               ),
             ),
-            const SizedBox(width: 7),
-            Text(
-              '完全离线 · 本地处理',
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: AppTokens.accent,
+          ),
+        // Compare toggle once a fresh result exists.
+        if (item.hasResult && !stale && !morphing)
+          Positioned(
+            top: 12,
+            left: 12,
+            child: GlassSurface(
+              capsule: true,
+              padding: const EdgeInsets.all(3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _compareSegment(context, '结果', !_showOriginal, () {
+                    setState(() => _showOriginal = false);
+                  }),
+                  _compareSegment(context, '原图', _showOriginal, () {
+                    setState(() => _showOriginal = true);
+                  }),
+                ],
               ),
             ),
-          ],
+          ),
+        Positioned(
+          right: 12,
+          bottom: 12,
+          child: IgnorePointer(
+            child: GlassSurface(
+              capsule: true,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    morphing
+                        ? Icons.touch_app_rounded
+                        : Icons.add_photo_alternate_rounded,
+                    size: 15,
+                    color: AppColors.label(context),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    morphing
+                        ? '${_mode == ProcessMode.encrypt ? '混淆中' : '解密中'}… 点按跳过'
+                        : '点此换图 / 追加',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.label(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (item.status == _ItemStatus.processing && !morphing)
+          const ColoredBox(
+            color: Color(0x59000000),
+            child: Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _compareSegment(
+    BuildContext context,
+    String label,
+    bool selected,
+    VoidCallback onTap,
+  ) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: AppTokens.motionFast,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+        decoration: BoxDecoration(
+          gradient: selected ? AppTokens.accentGradient : null,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: selected ? Colors.white : AppColors.label(context),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _thumbnailStrip(BuildContext context) {
+    return SizedBox(
+      height: 58,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        clipBehavior: Clip.none,
+        itemCount: _items.length,
+        separatorBuilder: (context, index) =>
+            const SizedBox(width: AppTokens.spaceSm),
+        itemBuilder: (context, index) {
+          final item = _items[index];
+          final selected = index == _selected;
+          return GestureDetector(
+            onTap: _busy
+                ? null
+                : () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _selected = index;
+                      _showOriginal = false;
+                    });
+                  },
+            child: AnimatedContainer(
+              duration: AppTokens.motionFast,
+              width: 58,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: selected
+                      ? AppTokens.accent
+                      : AppColors.hairline(context),
+                  width: selected ? 2.2 : 1,
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.memory(
+                      item.hasResult && !_isStale(item)
+                          ? item.resultBytes!
+                          : item.sourceBytes,
+                      fit: BoxFit.cover,
+                      cacheWidth: 160,
+                      errorBuilder: (context, error, stackTrace) => ColoredBox(
+                        color: AppColors.surfaceMuted(context),
+                        child: const Icon(Icons.broken_image_rounded, size: 20),
+                      ),
+                    ),
+                    if (item.status == _ItemStatus.processing)
+                      const ColoredBox(
+                        color: Color(0x66000000),
+                        child: Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (item.status == _ItemStatus.error)
+                      const Positioned(
+                        right: 3,
+                        top: 3,
+                        child: Icon(
+                          Icons.error_rounded,
+                          size: 16,
+                          color: Color(0xFFFF5A5A),
+                        ),
+                      )
+                    else if (item.hasResult && !_isStale(item))
+                      const Positioned(
+                        right: 3,
+                        top: 3,
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          size: 16,
+                          color: Color(0xFF22C55E),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ------------------------------------------------------- compact controls
+
+  /// Algorithm picker: horizontally scrolling effect-preview cards.
+  /// Each preview is the synthetic sample actually run through that
+  /// algorithm (see AlgorithmPreviews), so the visual character of
+  /// every format is visible before choosing.
+  Widget _algorithmCards(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 134,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            itemCount: ObfuscationAlgorithm.values.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: AppTokens.spaceMd),
+            itemBuilder: (context, index) =>
+                _algorithmCard(context, ObfuscationAlgorithm.values[index]),
+          ),
         ),
         const SizedBox(height: AppTokens.spaceSm),
         AnimatedSwitcher(
           duration: AppTokens.motionNormal,
-          switchInCurve: AppTokens.motionCurve,
-          switchOutCurve: AppTokens.motionCurve,
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.12),
-                end: Offset.zero,
-              ).animate(animation),
-              child: child,
-            ),
-          ),
-          child: Text(
-            encrypt ? '生成混淆图' : '还原混淆图',
-            key: ValueKey(_mode),
-            style: theme.textTheme.displaySmall,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          encrypt
-              ? '把像素按规则打乱，生成一张看不出内容的图片；相同算法与密钥即可逐像素还原。'
-              : '用与混淆时相同的算法与密钥，把混淆图逐像素还原。',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: AppColors.secondaryLabel(context),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _sectionHeader(
-    BuildContext context,
-    String title, {
-    Widget? trailing,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppTokens.spaceMd),
-      child: Row(
-        children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: AppColors.secondaryLabel(context),
-              letterSpacing: 1.2,
-            ),
-          ),
-          const Spacer(),
-          ?trailing,
-        ],
-      ),
-    );
-  }
-
-  // ----------------------------------------------------------------- image
-
-  Widget _imageSection(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _sectionHeader(
-          context,
-          '图片',
-          trailing: _items.isEmpty
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '已选 ${_items.length} 张',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(width: AppTokens.spaceSm),
-                    GestureDetector(
-                      onTap: _busy
-                          ? null
-                          : () => setState(() => _items.clear()),
-                      child: Text(
-                        '清空',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppTokens.accent,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-        if (_items.isEmpty)
-          _emptyStage(context)
-        else
-          for (var i = 0; i < _items.length; i++) ...[
-            Entrance(index: i, child: _itemCard(context, _items[i])),
-            if (i != _items.length - 1)
-              const SizedBox(height: AppTokens.spaceLg),
-          ],
-      ],
-    );
-  }
-
-  Widget _emptyStage(BuildContext context) {
-    final theme = Theme.of(context);
-    final encrypt = _mode == ProcessMode.encrypt;
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface(context),
-        borderRadius: BorderRadius.circular(AppTokens.radiusStage),
-        border: Border.all(color: AppColors.hairline(context)),
-        boxShadow: AppColors.softShadow(context),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTokens.radiusStage),
-        child: Column(
-          children: [
-            SizedBox(
-              height: 168,
-              width: double.infinity,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  CustomPaint(
-                    painter: _MosaicPainter(
-                      dark: AppColors.isDark(context),
-                      scrambled: encrypt,
-                    ),
-                  ),
-                  Center(
-                    child: GlassSurface(
-                      capsule: true,
-                      child: SizedBox(
-                        width: 64,
-                        height: 64,
-                        child: Icon(
-                          encrypt ? Icons.blur_on_rounded : Icons.image_rounded,
-                          size: 30,
-                          color: AppColors.label(context),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-              child: Column(
-                children: [
-                  Text(
-                    encrypt ? '选择图片，开始混淆' : '选择混淆图，开始还原',
-                    style: theme.textTheme.titleMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    encrypt
-                        ? '支持批量多选；截屏后也可以直接处理最新截屏。'
-                        : '与网页版 / 其他 App 的同格式混淆图互通，密钥需完全一致。',
-                    style: theme.textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _sourceRow(BuildContext context) {
-    final sources = <({IconData icon, String label, VoidCallback action})>[
-      (icon: Icons.photo_library_rounded, label: '相册', action: _pickFromAlbum),
-      (icon: Icons.folder_rounded, label: '文件', action: _pickFromFiles),
-      (
-        icon: Icons.screenshot_monitor_rounded,
-        label: '最新截屏',
-        action: _loadLatestScreenshot,
-      ),
-      (
-        icon: Icons.content_paste_rounded,
-        label: '剪贴板',
-        action: _loadClipboardImage,
-      ),
-    ];
-    return Row(
-      children: [
-        for (var i = 0; i < sources.length; i++) ...[
-          Expanded(child: _sourceButton(context, sources[i])),
-          if (i != sources.length - 1) const SizedBox(width: AppTokens.spaceMd),
-        ],
-      ],
-    );
-  }
-
-  Widget _sourceButton(
-    BuildContext context,
-    ({IconData icon, String label, VoidCallback action}) source,
-  ) {
-    return Pressable(
-      enabled: !_busy,
-      child: GlassSurface(
-        radius: AppTokens.radiusCard,
-        onTap: _busy
-            ? null
-            : () {
-                HapticFeedback.lightImpact();
-                source.action();
-              },
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                gradient: AppTokens.accentGradient,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(source.icon, size: 21, color: Colors.white),
-            ),
-            const SizedBox(height: 9),
-            Text(
-              source.label,
+          child: Align(
+            key: ValueKey(_algorithm),
+            alignment: Alignment.centerLeft,
+            child: Text(
+              _algorithm.description,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppColors.label(context),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _algorithmTag(ObfuscationAlgorithm algorithm) => switch (algorithm) {
+    ObfuscationAlgorithm.tomato => '无密钥 · 可叠加',
+    ObfuscationAlgorithm.picEncryptRowColumn => '0–1 密钥',
+    ObfuscationAlgorithm.picEncryptRow => '0–1 密钥',
+    ObfuscationAlgorithm.rowPixel => '字符串密钥',
+    ObfuscationAlgorithm.perPixel => '字符串密钥',
+    ObfuscationAlgorithm.block => '字符串 · 补齐尺寸',
+  };
+
+  Widget _algorithmCard(BuildContext context, ObfuscationAlgorithm algorithm) {
+    final selected = algorithm == _algorithm;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Pressable(
+      enabled: !_busy,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _busy || selected
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _algorithm = algorithm;
+                  _keyError = null;
+                });
+              },
+        child: AnimatedScale(
+          scale: selected && !reduceMotion ? 1.03 : 1,
+          duration: AppTokens.motionNormal,
+          curve: AppTokens.motionCurve,
+          child: AnimatedContainer(
+            duration: AppTokens.motionNormal,
+            curve: AppTokens.motionCurve,
+            width: 106,
+            decoration: BoxDecoration(
+              color: AppColors.surface(context),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: selected
+                    ? AppTokens.accent
+                    : AppColors.hairline(context),
+                width: selected ? 2 : 1,
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: AppTokens.accent.withValues(alpha: 0.38),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ]
+                  : AppColors.softShadow(context),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(19),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 74,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        AlgorithmPreviewImage(algorithm: algorithm),
+                        if (selected)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: Container(
+                              width: 22,
+                              height: 22,
+                              decoration: const BoxDecoration(
+                                gradient: AppTokens.accentGradient,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.check_rounded,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            algorithm.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.label(context),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _algorithmTag(algorithm),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.secondaryLabel(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _itemCard(BuildContext context, _Item item) {
-    final theme = Theme.of(context);
-    final stale = _isStale(item);
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface(context),
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: AppColors.hairline(context)),
-        boxShadow: AppColors.softShadow(context),
-      ),
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _itemImageArea(context, item),
-          const SizedBox(height: AppTokens.spaceMd),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall,
+  /// Compact glass row for the key / times editor, linked to the
+  /// selected algorithm card above.
+  Widget _keyRow(BuildContext context) {
+    return GlassSurface(
+      radius: AppTokens.radiusCard,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: _keyEditor(context),
+    );
+  }
+
+  Widget _keyEditor(BuildContext context) {
+    switch (_algorithm.keyKind) {
+      case KeyKind.none:
+        return Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '次数',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.secondaryLabel(context),
                     ),
-                    const SizedBox(height: 3),
-                    Text(_itemMeta(item), style: theme.textTheme.bodySmall),
-                  ],
+                  ),
+                  Text(
+                    '解密填相同次数',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.secondaryLabel(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _stepperButton(
+              context,
+              icon: Icons.remove_rounded,
+              enabled: !_busy && _tomatoTimes > 1,
+              onTap: () => setState(() => _tomatoTimes--),
+            ),
+            SizedBox(
+              width: 34,
+              child: Text(
+                '$_tomatoTimes',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.label(context),
                 ),
               ),
-              GestureDetector(
-                onTap: _busy ? null : () => setState(() => _items.remove(item)),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 19,
-                    color: AppColors.secondaryLabel(context),
-                  ),
+            ),
+            _stepperButton(
+              context,
+              icon: Icons.add_rounded,
+              enabled: !_busy && _tomatoTimes < 99,
+              onTap: () => setState(() => _tomatoTimes++),
+            ),
+          ],
+        );
+      case KeyKind.logisticDecimal:
+        return _keyField(
+          context,
+          controller: _logisticKeyController,
+          hint: '0–1 小数',
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        );
+      case KeyKind.string:
+        return _keyField(
+          context,
+          controller: _stringKeyController,
+          hint: '任意字符串',
+          keyboardType: TextInputType.text,
+        );
+    }
+  }
+
+  Widget _stepperButton(
+    BuildContext context, {
+    required IconData icon,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return Pressable(
+      enabled: enabled,
+      child: GlassSurface(
+        capsule: true,
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onTap();
+              }
+            : null,
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Icon(
+            icon,
+            size: 19,
+            color: enabled
+                ? AppColors.label(context)
+                : AppColors.secondaryLabel(context).withValues(alpha: 0.45),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _keyField(
+    BuildContext context, {
+    required TextEditingController controller,
+    required String hint,
+    required TextInputType keyboardType,
+  }) {
+    return Row(
+      children: [
+        Icon(
+          Icons.key_rounded,
+          size: 19,
+          color: AppColors.secondaryLabel(context),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '密钥',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.secondaryLabel(context),
                 ),
+              ),
+              TextField(
+                controller: controller,
+                enabled: !_busy,
+                keyboardType: keyboardType,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.label(context),
+                ),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
+                onChanged: (_) => setState(() => _keyError = null),
               ),
             ],
           ),
-          if (item.status == _ItemStatus.error)
-            _itemNote(
-              context,
-              '处理失败：${item.errorMessage}',
-              theme.colorScheme.error,
+        ),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ item footer
+
+  Widget _itemFooter(BuildContext context, _Item item) {
+    final theme = Theme.of(context);
+    final stale = _isStale(item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(_itemMeta(item), style: theme.textTheme.bodySmall),
+                ],
+              ),
             ),
-          if (stale)
-            _itemNote(context, '设置已变更，结果已过期，请重新处理', theme.colorScheme.error),
-          if (item.hasResult && !stale) ...[
-            const SizedBox(height: AppTokens.spaceMd),
-            Wrap(
-              spacing: AppTokens.spaceSm,
-              runSpacing: AppTokens.spaceSm,
-              children: [
-                _actionChip(
-                  context,
-                  icon: Icons.zoom_in_rounded,
-                  label: '查看',
-                  onTap: () =>
-                      _viewImage(item.outputName(_mode), item.resultBytes!),
+            if (_items.length > 1)
+              Text(
+                '${_selected + 1} / ${_items.length}',
+                style: theme.textTheme.bodySmall,
+              ),
+            const SizedBox(width: AppTokens.spaceSm),
+            GestureDetector(
+              onTap: _busy
+                  ? null
+                  : () => setState(() {
+                      _items.remove(item);
+                      _selected = _selected.clamp(
+                        0,
+                        math.max(0, _items.length - 1),
+                      );
+                      _showOriginal = false;
+                    }),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 19,
+                  color: AppColors.secondaryLabel(context),
                 ),
-                _actionChip(
-                  context,
-                  icon: Icons.save_alt_rounded,
-                  label: '存相册',
-                  onTap: () => _saveToAlbum(item),
-                ),
-                _actionChip(
-                  context,
-                  icon: Icons.share_rounded,
-                  label: '分享',
-                  onTap: () => _shareItems([item]),
-                ),
-                _actionChip(
-                  context,
-                  icon: Icons.drive_file_move_rounded,
-                  label: '另存文件',
-                  onTap: () => _saveAsFile(item),
-                ),
-              ],
+              ),
             ),
           ],
+        ),
+        if (item.status == _ItemStatus.error)
+          _itemNote(
+            context,
+            '处理失败：${item.errorMessage}',
+            theme.colorScheme.error,
+          ),
+        if (stale)
+          _itemNote(context, '设置已变更，结果已过期，请重新处理', theme.colorScheme.error),
+        if (item.hasResult && !stale) ...[
+          const SizedBox(height: AppTokens.spaceMd),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: AppTokens.spaceSm,
+            children: [
+              _actionChip(
+                context,
+                icon: Icons.zoom_in_rounded,
+                label: '查看',
+                onTap: () => _viewImage(
+                  _showOriginal ? item.name : item.outputName(_mode),
+                  _showOriginal ? item.sourceBytes : item.resultBytes!,
+                ),
+              ),
+              _actionChip(
+                context,
+                icon: Icons.save_alt_rounded,
+                label: '存相册',
+                onTap: () => _saveToAlbum(item),
+              ),
+              _actionChip(
+                context,
+                icon: Icons.share_rounded,
+                label: '分享',
+                onTap: () => _shareItems([item]),
+              ),
+              _actionChip(
+                context,
+                icon: Icons.drive_file_move_rounded,
+                label: '另存文件',
+                onTap: () => _saveAsFile(item),
+              ),
+            ],
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1092,107 +1613,6 @@ class _HomePageState extends State<HomePage> {
       child: Text(
         text,
         style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
-      ),
-    );
-  }
-
-  Widget _itemImageArea(BuildContext context, _Item item) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppTokens.radiusControl),
-      child: AspectRatio(
-        aspectRatio: 16 / 10,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: _previewImage(
-                    item.name,
-                    item.sourceBytes,
-                    label: item.hasResult ? '原图' : null,
-                  ),
-                ),
-                if (item.hasResult) ...[
-                  const SizedBox(width: 2),
-                  Expanded(
-                    child: _previewImage(
-                      item.outputName(_mode),
-                      item.resultBytes!,
-                      label: _mode == ProcessMode.encrypt ? '混淆图' : '还原图',
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            if (item.hasResult)
-              Center(
-                child: GlassSurface(
-                  capsule: true,
-                  child: SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: AppColors.label(context),
-                    ),
-                  ),
-                ),
-              ),
-            if (item.status == _ItemStatus.processing)
-              ColoredBox(
-                color: Colors.black.withValues(alpha: 0.35),
-                child: const Center(
-                  child: CircularProgressIndicator(color: Colors.white),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _previewImage(String title, Uint8List bytes, {String? label}) {
-    return GestureDetector(
-      onTap: () => _viewImage(title, bytes),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.memory(
-            bytes,
-            fit: BoxFit.cover,
-            cacheWidth: 720,
-            errorBuilder: (context, error, stackTrace) => ColoredBox(
-              color: AppColors.surfaceMuted(context),
-              child: Icon(
-                Icons.broken_image_rounded,
-                color: AppColors.secondaryLabel(context),
-              ),
-            ),
-          ),
-          if (label != null)
-            Positioned(
-              left: 10,
-              bottom: 10,
-              child: GlassSurface(
-                capsule: true,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.label(context),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -1242,300 +1662,194 @@ class _HomePageState extends State<HomePage> {
     return parts.join(' · ');
   }
 
-  // ------------------------------------------------------------- algorithm
+  // ----------------------------------------------------------------- sheets
 
-  Widget _algorithmSection(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _sectionHeader(context, '算法'),
-        SizedBox(
-          height: 46,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            clipBehavior: Clip.none,
-            itemCount: ObfuscationAlgorithm.values.length,
-            separatorBuilder: (context, index) =>
-                const SizedBox(width: AppTokens.spaceSm),
-            itemBuilder: (context, index) =>
-                _algorithmChip(context, ObfuscationAlgorithm.values[index]),
-          ),
-        ),
-        const SizedBox(height: AppTokens.spaceMd),
-        AnimatedSwitcher(
-          duration: AppTokens.motionNormal,
-          child: Align(
-            key: ValueKey(_algorithm),
-            alignment: Alignment.centerLeft,
-            child: Text(
-              _algorithm.description,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _algorithmChip(BuildContext context, ObfuscationAlgorithm algorithm) {
-    final selected = algorithm == _algorithm;
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (selected) ...[
-          const Icon(Icons.check_rounded, size: 16, color: Colors.white),
-          const SizedBox(width: 5),
-        ],
-        Text(
-          algorithm.displayName,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: selected ? Colors.white : AppColors.label(context),
-          ),
-        ),
-      ],
-    );
-    return Pressable(
-      enabled: !_busy,
-      child: selected
-          ? GestureDetector(
-              onTap: null,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  gradient: AppTokens.accentGradient,
-                  borderRadius: BorderRadius.circular(999),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppTokens.accent.withValues(alpha: 0.35),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
+  Widget _sheetShell(BuildContext context, Widget child) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: GlassSurface(
+          radius: 28,
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: AppColors.secondaryLabel(context)
+                        .withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
                 ),
-                child: content,
               ),
-            )
-          : GlassSurface(
-              capsule: true,
-              onTap: _busy
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _algorithm = algorithm;
-                        _keyError = null;
-                      });
-                    },
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Center(child: content),
-            ),
-    );
-  }
-
-  // ------------------------------------------------------------------- key
-
-  Widget _keySection(BuildContext context) {
-    final isTimes = _algorithm.keyKind == KeyKind.none;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _sectionHeader(context, isTimes ? '次数' : '密钥'),
-        GlassSurface(
-          radius: AppTokens.radiusCard,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-          child: _keyEditor(context),
+              const SizedBox(height: AppTokens.spaceLg),
+              child,
+            ],
+          ),
         ),
-      ],
+      ),
     );
   }
 
-  Widget _keyEditor(BuildContext context) {
-    final theme = Theme.of(context);
-    switch (_algorithm.keyKind) {
-      case KeyKind.none:
-        return Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('叠加次数', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 3),
-                  Text('解密时填相同次数', style: theme.textTheme.bodySmall),
-                ],
+  Future<void> _showSourceSheet() async {
+    HapticFeedback.lightImpact();
+    final source = await showModalBottomSheet<_Source>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final rows =
+            <({_Source source, IconData icon, String title, String subtitle})>[
+              (
+                source: _Source.album,
+                icon: Icons.photo_library_rounded,
+                title: '相册',
+                subtitle: '可多选，批量处理',
               ),
-            ),
-            _stepperButton(
-              context,
-              icon: Icons.remove_rounded,
-              enabled: !_busy && _tomatoTimes > 1,
-              onTap: () => setState(() => _tomatoTimes--),
-            ),
-            SizedBox(
-              width: 44,
-              child: Text(
-                '$_tomatoTimes',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.headlineSmall,
+              (
+                source: _Source.files,
+                icon: Icons.folder_rounded,
+                title: '文件',
+                subtitle: '从文件 App 选择图片',
               ),
-            ),
-            _stepperButton(
-              context,
-              icon: Icons.add_rounded,
-              enabled: !_busy && _tomatoTimes < 99,
-              onTap: () => setState(() => _tomatoTimes++),
-            ),
-          ],
+              (
+                source: _Source.screenshot,
+                icon: Icons.screenshot_monitor_rounded,
+                title: '最新截屏',
+                subtitle: '直接处理刚截的屏幕图片',
+              ),
+              (
+                source: _Source.clipboard,
+                icon: Icons.content_paste_rounded,
+                title: '剪贴板',
+                subtitle: '处理刚拷贝的图片',
+              ),
+            ];
+        return _sheetShell(
+          sheetContext,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _items.isEmpty ? '选择图片' : '添加图片',
+                style: Theme.of(sheetContext).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: AppTokens.spaceMd),
+              for (final row in rows)
+                _sheetRow(
+                  sheetContext,
+                  icon: row.icon,
+                  title: row.title,
+                  subtitle: row.subtitle,
+                  onTap: () => Navigator.of(sheetContext).pop(row.source),
+                ),
+              if (_items.isNotEmpty)
+                _sheetRow(
+                  sheetContext,
+                  icon: Icons.delete_outline_rounded,
+                  title: '清空已选',
+                  subtitle: '移除当前 ${_items.length} 张',
+                  destructive: true,
+                  onTap: () => Navigator.of(sheetContext).pop(_Source.clear),
+                ),
+            ],
+          ),
         );
-      case KeyKind.logisticDecimal:
-        return _keyField(
-          context,
-          controller: _logisticKeyController,
-          hint: '0 和 1 之间的小数',
-          helper: '默认 0.666；解密必须填完全相同的小数',
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        );
-      case KeyKind.string:
-        return _keyField(
-          context,
-          controller: _stringKeyController,
-          hint: '任意字符串',
-          helper: '默认 0.666；解密必须填完全相同的字符串（含空格）',
-          keyboardType: TextInputType.text,
-        );
+      },
+    );
+    if (!mounted || source == null) return;
+    switch (source) {
+      case _Source.album:
+        await _pickFromAlbum();
+      case _Source.files:
+        await _pickFromFiles();
+      case _Source.screenshot:
+        await _loadLatestScreenshot();
+      case _Source.clipboard:
+        await _loadClipboardImage();
+      case _Source.clear:
+        setState(() {
+          _items.clear();
+          _selected = 0;
+          _showOriginal = false;
+        });
     }
   }
 
-  Widget _stepperButton(
+  Widget _sheetRow(
     BuildContext context, {
     required IconData icon,
-    required bool enabled,
+    required String title,
+    required String subtitle,
     required VoidCallback onTap,
+    bool selected = false,
+    bool destructive = false,
   }) {
+    final titleColor = destructive
+        ? Theme.of(context).colorScheme.error
+        : AppColors.label(context);
     return Pressable(
-      enabled: enabled,
-      child: GlassSurface(
-        capsule: true,
-        onTap: enabled
-            ? () {
-                HapticFeedback.selectionClick();
-                onTap();
-              }
-            : null,
-        child: SizedBox(
-          width: 40,
-          height: 40,
-          child: Icon(
-            icon,
-            size: 20,
-            color: enabled
-                ? AppColors.label(context)
-                : AppColors.secondaryLabel(context).withValues(alpha: 0.45),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _keyField(
-    BuildContext context, {
-    required TextEditingController controller,
-    required String hint,
-    required String helper,
-    required TextInputType keyboardType,
-  }) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(
-              Icons.key_rounded,
-              size: 20,
-              color: AppColors.secondaryLabel(context),
-            ),
-            const SizedBox(width: AppTokens.spaceMd),
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: !_busy,
-                keyboardType: keyboardType,
-                style: theme.textTheme.titleMedium,
-                decoration: InputDecoration(hintText: hint),
-                onChanged: (_) => setState(() => _keyError = null),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  gradient: destructive ? null : AppTokens.accentGradient,
+                  color: destructive
+                      ? Theme.of(context).colorScheme.error
+                            .withValues(alpha: 0.14)
+                      : null,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  icon,
+                  size: 22,
+                  color: destructive
+                      ? Theme.of(context).colorScheme.error
+                      : Colors.white,
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          _keyError ?? helper,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: _keyError == null
-                ? AppColors.secondaryLabel(context)
-                : theme.colorScheme.error,
+              const SizedBox(width: AppTokens.spaceMd),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                        color: titleColor,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (selected)
+                const Icon(
+                  Icons.check_circle_rounded,
+                  size: 22,
+                  color: AppTokens.accent,
+                ),
+            ],
           ),
         ),
-      ],
-    );
-  }
-
-  // ------------------------------------------------------------------ misc
-
-  Widget _losslessNote(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceMuted(context),
-        borderRadius: BorderRadius.circular(AppTokens.radiusControl),
-        border: Border.all(color: AppColors.hairline(context)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.info_rounded, size: 18, color: AppTokens.accent),
-          const SizedBox(width: AppTokens.spaceSm),
-          Expanded(
-            child: Text(
-              '输出为 PNG 无损图，发送时请用原图 / 文件方式；'
-              '二次压缩、截图或转码都会破坏像素顺序，导致无法还原。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _batchActions(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _actionChip(
-            context,
-            icon: Icons.save_alt_rounded,
-            label: '全部存相册',
-            onTap: _busy ? () {} : _saveAllToAlbum,
-          ),
-        ),
-        const SizedBox(width: AppTokens.spaceMd),
-        Expanded(
-          child: _actionChip(
-            context,
-            icon: Icons.share_rounded,
-            label: '全部分享',
-            onTap: _busy
-                ? () {}
-                : () => _shareItems(
-                    _items.where((i) => i.hasResult && !_isStale(i)).toList(),
-                  ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -1607,74 +1921,59 @@ class _HomePageState extends State<HomePage> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) {
-        final theme = Theme.of(context);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: GlassSurface(
-              radius: 28,
-              padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 40,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: AppColors.secondaryLabel(context)
-                            .withValues(alpha: 0.4),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.spaceLg),
-                  Text('关于混淆图', style: theme.textTheme.headlineSmall),
-                  const SizedBox(height: AppTokens.spaceMd),
-                  Text(
-                    '把图片的像素按规则打乱，生成一张看不出内容的混淆图；'
-                    '用相同算法与密钥即可逐像素还原。\n\n'
-                    '• 必须无损传递：输出是 PNG，发送时请用原图 / 文件方式；'
-                    '二次压缩、截图、转码都会破坏还原。\n'
-                    '• 混淆不是加密：它只能挡住随手一瞥，知道算法与密钥的人'
-                    '（小番茄甚至无需密钥）都能还原，请勿用于保护敏感内容。\n'
-                    '• 方块算法会把尺寸补齐到 32 的倍数，还原后可能带补边，'
-                    '原图位于左上角。\n'
-                    '• 动图（GIF 等）只处理第一帧。\n\n'
-                    '算法格式与开源库 ObfuscationUtils（MIT）兼容，'
-                    '同算法同密钥的混淆图可跨工具互还原。',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: AppColors.secondaryLabel(context),
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.spaceXl),
-                  Pressable(
-                    child: GestureDetector(
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Container(
-                        height: 52,
-                        decoration: BoxDecoration(
-                          gradient: AppTokens.accentGradient,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: const Center(
-                          child: Text(
-                            '知道了',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        return _sheetShell(
+          sheetContext,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('关于混淆图', style: theme.textTheme.headlineSmall),
+              const SizedBox(height: AppTokens.spaceMd),
+              Text(
+                '点图片即可选图（相册 / 文件 / 最新截屏 / 剪贴板），'
+                '像素按规则打乱生成混淆图，同算法同密钥逐像素还原。'
+                '全部本地处理，完全离线，不走网络。\n\n'
+                '• 必须无损传递：输出是 PNG，发送时请用原图 / 文件方式；'
+                '二次压缩、截图、转码都会破坏还原。\n'
+                '• 混淆不是加密：它只能挡住随手一瞥，知道算法与密钥的人'
+                '（小番茄甚至无需密钥）都能还原，请勿用于保护敏感内容。\n'
+                '• 方块算法会把尺寸补齐到 32 的倍数，还原后可能带补边，'
+                '原图位于左上角。\n'
+                '• 动图（GIF 等）只处理第一帧。\n'
+                '• 快捷指令：iOS 可用「混淆图片 / 解密图片」动作，'
+                '配合截屏自动化直接处理屏幕图片。\n\n'
+                '算法格式与开源库 ObfuscationUtils（MIT）兼容，'
+                '同算法同密钥的混淆图可跨工具互还原。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: AppColors.secondaryLabel(sheetContext),
+                ),
               ),
-            ),
+              const SizedBox(height: AppTokens.spaceXl),
+              Pressable(
+                child: GestureDetector(
+                  onTap: () => Navigator.of(sheetContext).pop(),
+                  child: Container(
+                    height: 52,
+                    decoration: BoxDecoration(
+                      gradient: AppTokens.accentGradient,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Center(
+                      child: Text(
+                        '知道了',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         );
       },
@@ -1682,9 +1981,8 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// Deterministic pixel-mosaic artwork for the empty stage: a tidy gradient
-/// grid for decrypt, the same cells shuffled for encrypt — a quiet visual
-/// metaphor for what the app does.
+/// Deterministic pixel-mosaic artwork for the empty stage: a tidy
+/// gradient grid for decrypt, the same cells shuffled for encrypt.
 class _MosaicPainter extends CustomPainter {
   const _MosaicPainter({required this.dark, required this.scrambled});
 
@@ -1704,7 +2002,7 @@ class _MosaicPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     const cols = 18;
-    const rows = 7;
+    const rows = 12;
     final cellW = size.width / cols;
     final cellH = size.height / rows;
     final random = math.Random(42);
@@ -1731,18 +2029,6 @@ class _MosaicPainter extends CustomPainter {
         paint,
       );
     }
-    // Fade the mosaic into the card at the bottom edge.
-    final fade = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Colors.transparent,
-          dark ? const Color(0xFF171B24) : Colors.white,
-        ],
-        stops: const [0.55, 1],
-      ).createShader(Offset.zero & size);
-    canvas.drawRect(Offset.zero & size, fade);
   }
 
   @override
