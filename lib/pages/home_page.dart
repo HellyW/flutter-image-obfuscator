@@ -10,12 +10,15 @@ import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../obfuscation/obfuscation.dart';
+import '../services/history_store.dart';
 import '../services/platform_bridge.dart';
 import '../services/processor.dart';
 import '../theme/app_theme.dart';
+import '../widgets/about_sheet.dart';
 import '../widgets/algorithm_preview.dart';
 import '../widgets/glass.dart';
 import '../widgets/pixel_morph.dart';
+import 'history_page.dart';
 
 enum _ItemStatus { idle, processing, done, error }
 
@@ -382,6 +385,24 @@ class _HomePageState extends State<HomePage> {
           item.resultSignature = signature;
           item.status = _ItemStatus.done;
         });
+        // Local history cache, fire-and-forget: writes are serialised
+        // inside the store and must not delay the morph or the batch.
+        unawaited(
+          HistoryStore.instance
+              .add(
+                mode: _mode,
+                algorithm: _algorithm,
+                options: options,
+                sourceName: item.name,
+                sourceBytes: item.sourceBytes,
+                resultBytes: result.pngBytes,
+                sourceWidth: result.sourceWidth,
+                sourceHeight: result.sourceHeight,
+                resultWidth: result.resultWidth,
+                resultHeight: result.resultHeight,
+              )
+              .then<void>((_) {}, onError: (_) {}),
+        );
         if (morphing && identical(item, morphItem)) {
           HapticFeedback.lightImpact();
           await _settleMorph(result.pngBytes);
@@ -566,12 +587,13 @@ class _HomePageState extends State<HomePage> {
                 Pressable(
                   child: GlassSurface(
                     capsule: true,
-                    onTap: _showAbout,
+                    onTap: _openHistory,
+                    semanticLabel: '历史记录',
                     child: SizedBox(
                       width: 52,
                       height: 52,
                       child: Icon(
-                        Icons.info_outline_rounded,
+                        Icons.history_rounded,
                         size: 22,
                         color: AppColors.label(context),
                       ),
@@ -1662,44 +1684,44 @@ class _HomePageState extends State<HomePage> {
     return parts.join(' · ');
   }
 
-  // ----------------------------------------------------------------- sheets
+  // --------------------------------------------------------------- history
 
-  Widget _sheetShell(BuildContext context, Widget child) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        child: GlassSurface(
-          radius: 28,
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: AppColors.secondaryLabel(context)
-                        .withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppTokens.spaceLg),
-              child,
-            ],
-          ),
-        ),
+  void _openHistory() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => HistoryPage(onLoad: _loadFromHistory),
       ),
     );
   }
 
+  /// Puts a history entry's source image back on the stage with its
+  /// original mode / algorithm / key, ready to re-process.
+  Future<void> _loadFromHistory(HistoryEntry entry) async {
+    final bytes = await HistoryStore.instance.readSource(entry);
+    if (!mounted) return;
+    setState(() {
+      _mode = entry.mode;
+      _algorithm = entry.algorithm;
+      _tomatoTimes = entry.tomatoTimes;
+      _logisticKeyController.text = '${entry.logisticKey}';
+      _stringKeyController.text = entry.stringKey;
+      _keyError = null;
+    });
+    await _addItems([(name: entry.sourceName, bytes: bytes)]);
+    if (!mounted) return;
+    setState(() {
+      _selected = _items.length - 1;
+      _showOriginal = false;
+    });
+    _showMessage('已载入历史图片，参数已恢复');
+  }
+
+  // ----------------------------------------------------------------- sheets
+
   Future<void> _showSourceSheet() async {
     HapticFeedback.lightImpact();
-    final source = await showModalBottomSheet<_Source>(
+    final source = await showGlassSheet<_Source>(
       context: context,
-      isScrollControlled: true,
       builder: (sheetContext) {
         final rows =
             <({_Source source, IconData icon, String title, String subtitle})>[
@@ -1728,36 +1750,33 @@ class _HomePageState extends State<HomePage> {
                 subtitle: '处理刚拷贝的图片',
               ),
             ];
-        return _sheetShell(
-          sheetContext,
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                _items.isEmpty ? '选择图片' : '添加图片',
-                style: Theme.of(sheetContext).textTheme.headlineSmall,
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _items.isEmpty ? '选择图片' : '添加图片',
+              style: Theme.of(sheetContext).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: AppTokens.spaceMd),
+            for (final row in rows)
+              _sheetRow(
+                sheetContext,
+                icon: row.icon,
+                title: row.title,
+                subtitle: row.subtitle,
+                onTap: () => Navigator.of(sheetContext).pop(row.source),
               ),
-              const SizedBox(height: AppTokens.spaceMd),
-              for (final row in rows)
-                _sheetRow(
-                  sheetContext,
-                  icon: row.icon,
-                  title: row.title,
-                  subtitle: row.subtitle,
-                  onTap: () => Navigator.of(sheetContext).pop(row.source),
-                ),
-              if (_items.isNotEmpty)
-                _sheetRow(
-                  sheetContext,
-                  icon: Icons.delete_outline_rounded,
-                  title: '清空已选',
-                  subtitle: '移除当前 ${_items.length} 张',
-                  destructive: true,
-                  onTap: () => Navigator.of(sheetContext).pop(_Source.clear),
-                ),
-            ],
-          ),
+            if (_items.isNotEmpty)
+              _sheetRow(
+                sheetContext,
+                icon: Icons.delete_outline_rounded,
+                title: '清空已选',
+                subtitle: '移除当前 ${_items.length} 张',
+                destructive: true,
+                onTap: () => Navigator.of(sheetContext).pop(_Source.clear),
+              ),
+          ],
         );
       },
     );
@@ -1914,69 +1933,6 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
-    );
-  }
-
-  void _showAbout() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetContext) {
-        final theme = Theme.of(sheetContext);
-        return _sheetShell(
-          sheetContext,
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('关于混淆图', style: theme.textTheme.headlineSmall),
-              const SizedBox(height: AppTokens.spaceMd),
-              Text(
-                '点图片即可选图（相册 / 文件 / 最新截屏 / 剪贴板），'
-                '像素按规则打乱生成混淆图，同算法同密钥逐像素还原。'
-                '全部本地处理，完全离线，不走网络。\n\n'
-                '• 必须无损传递：输出是 PNG，发送时请用原图 / 文件方式；'
-                '二次压缩、截图、转码都会破坏还原。\n'
-                '• 混淆不是加密：它只能挡住随手一瞥，知道算法与密钥的人'
-                '（小番茄甚至无需密钥）都能还原，请勿用于保护敏感内容。\n'
-                '• 方块算法会把尺寸补齐到 32 的倍数，还原后可能带补边，'
-                '原图位于左上角。\n'
-                '• 动图（GIF 等）只处理第一帧。\n'
-                '• 快捷指令：iOS 可用「混淆图片 / 解密图片」动作，'
-                '配合截屏自动化直接处理屏幕图片。\n\n'
-                '算法格式与开源库 ObfuscationUtils（MIT）兼容，'
-                '同算法同密钥的混淆图可跨工具互还原。',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: AppColors.secondaryLabel(sheetContext),
-                ),
-              ),
-              const SizedBox(height: AppTokens.spaceXl),
-              Pressable(
-                child: GestureDetector(
-                  onTap: () => Navigator.of(sheetContext).pop(),
-                  child: Container(
-                    height: 52,
-                    decoration: BoxDecoration(
-                      gradient: AppTokens.accentGradient,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Center(
-                      child: Text(
-                        '知道了',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

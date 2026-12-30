@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:real_liquid_glass/real_liquid_glass.dart';
 
@@ -13,6 +14,17 @@ import '../theme/app_theme.dart';
 /// Reduce Transparency); on Android / web / older iOS it is the same
 /// layout with a frosted BackdropFilter fallback. Content surfaces
 /// (image stage, result cards) deliberately do not use glass.
+///
+/// The glass itself is always decorative (non-interactive): taps are
+/// handled by a Flutter [GestureDetector] around it. Feeding [onTap]
+/// into the container instead makes the native platform view opaque to
+/// hit testing and routes the tap through a native
+/// UITapGestureRecognizer plus a method-channel round trip — and
+/// Flutter holds touches back from platform views while its own
+/// gesture arena resolves, so the button feels laggy (the top-right
+/// button in v0.0.4). Decorative glass keeps the real material and
+/// refraction; only Apple's interactive shimmer is given up, replaced
+/// by [Pressable] scale + haptics on tap-down.
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
@@ -22,6 +34,7 @@ class GlassSurface extends StatelessWidget {
     this.tint,
     this.onTap,
     this.padding,
+    this.semanticLabel,
   });
 
   final Widget child;
@@ -31,16 +44,33 @@ class GlassSurface extends StatelessWidget {
   final VoidCallback? onTap;
   final EdgeInsetsGeometry? padding;
 
+  /// Accessibility label when this surface acts as a button.
+  final String? semanticLabel;
+
   @override
   Widget build(BuildContext context) {
-    return LiquidGlassContainer(
+    final surface = LiquidGlassContainer(
       shape: capsule
           ? const LiquidGlassShape.capsule()
           : LiquidGlassShape.roundedRectangle(radius),
       tint: tint,
-      onTap: onTap,
+      // Never interactive: see class doc. Taps belong to Flutter.
+      interactive: false,
       padding: padding,
       child: child,
+    );
+    if (onTap == null) return surface;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      onTap: onTap,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        // Immediate feedback on touch-down, before the tap resolves.
+        onTapDown: (_) => HapticFeedback.selectionClick(),
+        onTap: onTap,
+        child: surface,
+      ),
     );
   }
 }
@@ -121,8 +151,8 @@ class _Glow extends StatelessWidget {
 }
 
 /// Press feedback: a subtle scale-down while touched. Uses a [Listener]
-/// so it never competes with the child's own tap handling (including the
-/// native glass tap on iOS).
+/// so it never competes with the child's own tap handling; it fires on
+/// pointer-down, so feedback is instant even before the tap resolves.
 class Pressable extends StatefulWidget {
   const Pressable({super.key, required this.child, this.enabled = true});
 

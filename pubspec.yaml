@@ -44,6 +44,8 @@ dependencies:
   # System share sheet.
   share_plus: 13.3.1
   cross_file: ^0.3.5
+  # App-private directory for the local history cache (offline only).
+  path_provider: 2.1.7
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
