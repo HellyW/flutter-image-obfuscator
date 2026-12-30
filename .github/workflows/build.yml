@@ -28,7 +28,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          # AGP 9 lint calls List.removeLast() (Java 21); on JDK 17
+          # lintVitalAnalyzeRelease crashes in image_picker_android.
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
