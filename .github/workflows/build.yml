@@ -5,6 +5,21 @@ name: Build
 on:
   push:
     branches: [master]
+    # Whitelist: only app-code changes build packages. web/, README
+    # and experiments/ pushes must not burn a version number on a
+    # full Android+iOS build. The workflow itself stays listed so
+    # build-logic changes still get a verification run.
+    paths:
+    - 'lib/**'
+    - 'android/**'
+    - 'ios/**'
+    - 'assets/**'
+    - 'scripts/**'
+    - 'test/**'
+    - 'pubspec.yaml'
+    - 'pubspec.lock'
+    - 'analysis_options.yaml'
+    - '.github/workflows/build.yml'
   workflow_dispatch:
 
 concurrency:
