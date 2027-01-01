@@ -346,3 +346,58 @@ PhantomResult _phantom(PhantomRequest request) {
     height: phantom.height,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Smart local redaction （智能打码）
+// ---------------------------------------------------------------------------
+
+class RedactRequest {
+  const RedactRequest({
+    required this.sourceBytes,
+    required this.regions,
+    required this.method,
+    required this.key,
+    required this.restore,
+  });
+
+  final Uint8List sourceBytes;
+  final List<SensitiveRegion> regions;
+  final RedactMethod method;
+  final String key;
+
+  /// True: undo a reversible redaction instead of applying one.
+  final bool restore;
+}
+
+class RedactResult {
+  const RedactResult({
+    required this.pngBytes,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List pngBytes;
+  final int width;
+  final int height;
+}
+
+Future<RedactResult> redactInIsolate(RedactRequest request) {
+  return compute(_redact, request);
+}
+
+RedactResult _redact(RedactRequest request) {
+  final source = decodeToPixels(request.sourceBytes);
+  final result = request.restore
+      ? restoreRedaction(source, request.regions, key: request.key)
+      : applyRedaction(
+          source,
+          request.regions,
+          method: request.method,
+          key: request.key,
+        );
+  return RedactResult(
+    pngBytes: encodePng(result),
+    width: source.width,
+    height: source.height,
+  );
+}

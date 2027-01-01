@@ -24,6 +24,7 @@ import '../widgets/pixel_morph.dart';
 import '../widgets/qr_code_view.dart';
 import 'history_page.dart';
 import 'playground_page.dart';
+import 'redact_page.dart';
 
 enum _ItemStatus { idle, processing, done, error }
 
@@ -2075,6 +2076,8 @@ class _HomePageState extends State<HomePage> {
 
     return Row(
       children: [
+        entry(Icons.face_retouching_natural_rounded, '智能打码', const RedactPage()),
+        const SizedBox(width: AppTokens.spaceMd),
         entry(Icons.visibility_off_rounded, '隐写封面', const StegoPage()),
         const SizedBox(width: AppTokens.spaceMd),
         entry(Icons.contrast_rounded, '幻影坦克', const PhantomPage()),

@@ -2,6 +2,7 @@ import Flutter
 import Photos
 import UIKit
 import UniformTypeIdentifiers
+import Vision
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -64,6 +65,8 @@ final class PlatformBridgeNative {
         self.latestScreenshot(result: result)
       case "getClipboardImage":
         result(self.clipboardImage())
+      case "detectSensitiveRegions":
+        self.detectSensitiveRegions(call: call, result: result)
       case "getInitialEntry":
         let entry = self.pendingEntry
         self.pendingEntry = nil
@@ -174,5 +177,97 @@ final class PlatformBridgeNative {
       return ["name": "clipboard.png", "bytes": FlutterStandardTypedData(bytes: data)]
     }
     return nil
+  }
+}
+
+// MARK: - Smart redaction detection (Vision, fully on-device)
+
+extension PlatformBridgeNative {
+  /// Detects faces, text blocks and barcodes with the Vision
+  /// framework. Everything runs on-device; no image leaves the
+  /// phone. Returns normalised rectangles (0..1, top-left origin)
+  /// as [{kind, x, y, w, h, text?}]. Plate / ID classification of
+  /// text blocks happens in Dart so iOS and Android agree.
+  func detectSensitiveRegions(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+          let data = (args["bytes"] as? FlutterStandardTypedData)?.data,
+          let image = UIImage(data: data),
+          let cgImage = image.cgImage else {
+      result(FlutterError(code: "BAD_IMAGE", message: "无法解码图片", details: nil))
+      return
+    }
+    // Vision works on the raw pixels; honour EXIF orientation so
+    // boxes line up with what Flutter displays (bakeOrientation).
+    let orientation = CGImagePropertyOrientation(image.imageOrientation)
+    DispatchQueue.global(qos: .userInitiated).async {
+      var regions: [[String: Any]] = []
+
+      func append(kind: String, box: CGRect, text: String? = nil) {
+        // Vision boxes are normalised with a bottom-left origin.
+        var entry: [String: Any] = [
+          "kind": kind,
+          "x": Double(box.origin.x),
+          "y": Double(1 - box.origin.y - box.height),
+          "w": Double(box.width),
+          "h": Double(box.height),
+        ]
+        if let text { entry["text"] = text }
+        regions.append(entry)
+      }
+
+      let faceRequest = VNDetectFaceRectanglesRequest { request, _ in
+        for observation in request.results as? [VNFaceObservation] ?? [] {
+          append(kind: "face", box: observation.boundingBox)
+        }
+      }
+      let textRequest = VNRecognizeTextRequest { request, _ in
+        for observation in request.results as? [VNRecognizedTextObservation] ?? [] {
+          let text = observation.topCandidates(1).first?.string
+          append(kind: "text", box: observation.boundingBox, text: text)
+        }
+      }
+      textRequest.recognitionLevel = .accurate
+      textRequest.recognitionLanguages = ["zh-Hans", "en-US"]
+      textRequest.usesLanguageCorrection = false
+      let barcodeRequest = VNDetectBarcodesRequest { request, _ in
+        for observation in request.results as? [VNBarcodeObservation] ?? [] {
+          append(kind: "barcode", box: observation.boundingBox)
+        }
+      }
+
+      let handler = VNImageRequestHandler(
+        cgImage: cgImage,
+        orientation: orientation,
+        options: [:]
+      )
+      do {
+        try handler.perform([faceRequest, textRequest, barcodeRequest])
+        DispatchQueue.main.async { result(regions) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(
+            code: "DETECT_FAILED",
+            message: error.localizedDescription,
+            details: nil
+          ))
+        }
+      }
+    }
+  }
+}
+
+extension CGImagePropertyOrientation {
+  init(_ orientation: UIImage.Orientation) {
+    switch orientation {
+    case .up: self = .up
+    case .upMirrored: self = .upMirrored
+    case .down: self = .down
+    case .downMirrored: self = .downMirrored
+    case .left: self = .left
+    case .leftMirrored: self = .leftMirrored
+    case .right: self = .right
+    case .rightMirrored: self = .rightMirrored
+    @unknown default: self = .up
+    }
   }
 }

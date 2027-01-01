@@ -27,6 +27,7 @@ class HistoryEntry {
     required this.resultFile,
     required this.thumbFile,
     required this.totalBytes,
+    this.note,
   });
 
   final String id;
@@ -49,6 +50,12 @@ class HistoryEntry {
 
   /// Combined size of source + result + thumbnail on disk.
   final int totalBytes;
+
+  /// Display override for tools that are not a whole-image algorithm
+  /// (e.g. 智能打码）; null for regular entries.
+  final String? note;
+
+  String get algorithmLabel => note ?? algorithm.displayName;
 
   String get keyLabel => switch (algorithm.keyKind) {
     KeyKind.none => '次数 ×$tomatoTimes',
@@ -79,6 +86,7 @@ class HistoryEntry {
     'resultFile': resultFile,
     'thumbFile': thumbFile,
     'totalBytes': totalBytes,
+    'note': note,
   };
 
   static HistoryEntry? fromJson(Object? raw) {
@@ -105,6 +113,7 @@ class HistoryEntry {
         resultFile: raw['resultFile'] as String,
         thumbFile: raw['thumbFile'] as String,
         totalBytes: (raw['totalBytes'] as num?)?.toInt() ?? 0,
+        note: raw['note'] as String?,
       );
     } catch (_) {
       return null;
@@ -246,6 +255,7 @@ class HistoryStore {
     required int sourceHeight,
     required int resultWidth,
     required int resultHeight,
+    String? note,
   }) {
     return _serialised(() async {
       final dir = await _dir();
@@ -283,6 +293,7 @@ class HistoryStore {
         thumbFile: thumbFile,
         totalBytes:
             sourceBytes.length + resultBytes.length + (thumb?.length ?? 0),
+        note: note,
       );
       entries.insert(0, entry);
       // Dual capacity limit: evict oldest first. A single entry larger

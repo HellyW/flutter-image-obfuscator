@@ -466,7 +466,7 @@ class _HistoryPageState extends State<HistoryPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        entry.algorithm.displayName,
+                        entry.algorithmLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -826,7 +826,7 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
                               alignment: Alignment.centerLeft,
                               child: Text(
                                 '${encrypt ? '混淆' : '解密'} · '
-                                '${_entry.algorithm.displayName}',
+                                '${_entry.algorithmLabel}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -853,7 +853,7 @@ class _HistoryDetailPageState extends State<_HistoryDetailPage> {
   Widget _metaCard(BuildContext context, bool encrypt) {
     final rows = <(String, String)>[
       ('模式', encrypt ? '混淆生图' : '解密还原'),
-      ('算法', _entry.algorithm.displayName),
+      ('算法', _entry.algorithmLabel),
       ('参数', _entry.keyLabel),
       (
         '原图',

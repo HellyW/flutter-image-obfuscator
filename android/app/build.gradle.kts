@@ -29,6 +29,11 @@ android {
         versionName = flutter.versionName
     }
 
+    // ML Kit model files must not be compressed in the APK.
+    androidResources {
+        noCompress += listOf("tflite", "lite")
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -46,4 +51,15 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // ML Kit bundled models for 智能打码 (face / Chinese text /
+    // barcode). Bundled = models ship inside the APK and run fully
+    // offline; the play-services (thin) variants would download
+    // models on demand and break the offline guarantee.
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
 }
