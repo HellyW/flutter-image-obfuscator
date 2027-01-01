@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>混淆图 · 网页解码器</title>
+<meta name="description" content="在浏览器本地还原混淆图片：自动识别算法与参数，图片不离开你的浏览器，完全本地计算。">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg1: #dfe9ff; --bg2: #f6e8ff; --bg3: #e2f7ef;
+    --card: rgba(255,255,255,.55); --card-border: rgba(255,255,255,.65);
+    --text: #17203a; --muted: rgba(23,32,58,.62);
+    --accent: #0a84ff; --accent2: #bf5af2;
+    --chip: rgba(255,255,255,.5); --chip-on: linear-gradient(135deg,var(--accent),var(--accent2));
+    --danger: #d70015; --ok: #248a3d;
+    --shadow: 0 18px 50px rgba(60,70,140,.18);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg1: #101736; --bg2: #241239; --bg3: #0a2a24;
+      --card: rgba(28,32,52,.55); --card-border: rgba(255,255,255,.14);
+      --text: #f2f4ff; --muted: rgba(242,244,255,.62);
+      --chip: rgba(255,255,255,.09);
+      --shadow: 0 18px 50px rgba(0,0,0,.45);
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100dvh; color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
+      "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background:
+      radial-gradient(60% 50% at 15% 0%, var(--bg2), transparent 70%),
+      radial-gradient(55% 45% at 90% 10%, var(--bg3), transparent 70%),
+      linear-gradient(160deg, var(--bg1), var(--bg2) 55%, var(--bg3));
+    background-attachment: fixed;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 28px 16px 64px; }
+  header { text-align: center; margin-bottom: 20px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: .02em; }
+  .sub { color: var(--muted); font-size: 14px; line-height: 1.6; margin: 0; }
+  .badge {
+    display: inline-block; margin-top: 12px; padding: 6px 14px;
+    border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: var(--card); border: 1px solid var(--card-border);
+    backdrop-filter: blur(18px) saturate(1.6);
+    -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 26px; box-shadow: var(--shadow);
+    backdrop-filter: blur(22px) saturate(1.7);
+    -webkit-backdrop-filter: blur(22px) saturate(1.7);
+    padding: 18px; margin-bottom: 16px;
+  }
+  #drop {
+    border: 2px dashed var(--card-border); border-radius: 20px;
+    padding: 34px 16px; text-align: center; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  #drop.over { border-color: var(--accent); background: rgba(10,132,255,.08); }
+  #drop .big { font-size: 40px; line-height: 1; }
+  #drop p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
+  #fileMeta { margin-top: 10px; font-size: 13px; color: var(--muted); word-break: break-all; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .label { font-size: 13px; font-weight: 700; color: var(--muted); margin: 16px 0 8px; }
+  .label:first-child { margin-top: 0; }
+  .chip {
+    border: 1px solid var(--card-border); background: var(--chip);
+    color: var(--text); border-radius: 999px; padding: 8px 14px;
+    font-size: 14px; cursor: pointer; font-family: inherit;
+  }
+  .chip.on { background: var(--chip-on); color: #fff; border-color: transparent; font-weight: 700; }
+  input[type="text"], input[type="number"] {
+    width: 100%; padding: 12px 14px; border-radius: 14px; font-size: 15px;
+    border: 1px solid var(--card-border); background: var(--chip);
+    color: var(--text); font-family: inherit; outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  .primary {
+    width: 100%; margin-top: 18px; padding: 15px; border: 0;
+    border-radius: 999px; font-size: 16px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    cursor: pointer; font-family: inherit;
+    box-shadow: 0 10px 26px rgba(80,90,220,.35);
+  }
+  .primary:disabled { opacity: .45; box-shadow: none; cursor: default; }
+  .ghost {
+    padding: 11px 18px; border-radius: 999px; font-size: 14px; font-weight: 600;
+    border: 1px solid var(--card-border); background: var(--chip);
+    color: var(--text); cursor: pointer; font-family: inherit;
+  }
+  #status { margin-top: 14px; font-size: 14px; line-height: 1.6; display: none; }
+  #status.err { color: var(--danger); display: block; }
+  #status.ok { color: var(--ok); display: block; }
+  #status.info { color: var(--muted); display: block; }
+  #candidates { display: none; margin-top: 6px; }
+  #candidateList {
+    display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 10px;
+    scrollbar-width: none;
+  }
+  #candidateList::-webkit-scrollbar { display: none; }
+  .cand {
+    flex: 0 0 auto; width: 108px; border-radius: 16px; padding: 8px;
+    border: 2px solid transparent; background: var(--chip); cursor: pointer;
+    text-align: center;
+  }
+  .cand.on { border-color: var(--accent); }
+  .cand canvas { width: 100%; height: 72px; object-fit: cover; border-radius: 10px; display: block; background: #8882; }
+  .cand .name { font-size: 12px; font-weight: 700; margin-top: 6px; line-height: 1.35; }
+  .cand .conf { font-size: 11px; color: var(--muted); }
+  #resultCard { display: none; }
+  #stage {
+    border-radius: 18px; overflow: hidden; display: flex;
+    align-items: center; justify-content: center; min-height: 180px;
+    background:
+      repeating-conic-gradient(rgba(128,128,128,.18) 0% 25%, transparent 0% 50%)
+      0 0 / 22px 22px;
+  }
+  #stage.white { background: #fff; }
+  #stage.black { background: #000; }
+  #stage canvas { max-width: 100%; max-height: 62dvh; display: block; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.8; }
+  footer a { color: var(--accent); text-decoration: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>混淆图 · 网页解码器</h1>
+    <p class="sub">收到混淆图不用装 App：选图即可自动识别算法与参数并还原。</p>
+    <span class="badge">🔒 图片不离开你的浏览器 · 完全本地计算 · 无上传无统计</span>
+  </header>
+
+  <section class="card">
+    <div id="drop" role="button" tabindex="0" aria-label="选择图片">
+      <div class="big">🖼️</div>
+      <p>点按选择图片，或把图片拖到这里<br>也可以直接粘贴（Ctrl/⌘ + V）</p>
+      <div id="fileMeta"></div>
+    </div>
+    <input id="file" type="file" accept="image/*" class="hidden">
+
+    <div class="label">还原方式</div>
+    <div class="row" id="modeRow">
+      <button class="chip on" data-mode="auto">✨ 自动识别</button>
+      <button class="chip" data-mode="manual">手动选算法</button>
+      <button class="chip" data-mode="stego">隐写提取</button>
+      <button class="chip" data-mode="phantom">幻影坦克显影</button>
+    </div>
+
+    <div id="manualBox" class="hidden">
+      <div class="label">算法</div>
+      <div class="row" id="algoRow"></div>
+      <div id="keyBox">
+        <div class="label" id="keyLabel">密钥</div>
+        <input id="key" type="text" value="0.666" autocomplete="off"
+               autocapitalize="off" spellcheck="false">
+      </div>
+      <div id="timesBox" class="hidden">
+        <div class="label">叠加次数</div>
+        <input id="times" type="number" value="1" min="1" step="1">
+      </div>
+    </div>
+
+    <div class="label">参数口令（可选）</div>
+    <input id="token" type="text" placeholder="粘贴 IMGOBF1:… 口令或带口令的链接，自动填好参数"
+           autocomplete="off" autocapitalize="off" spellcheck="false">
+
+    <button id="run" class="primary" disabled>先选择图片</button>
+    <div id="status"></div>
+
+    <div id="candidates">
+      <div class="label">识别候选（点按切换）</div>
+      <div id="candidateList"></div>
+    </div>
+  </section>
+
+  <section class="card" id="resultCard">
+    <div class="row" id="viewRow">
+      <button class="chip on" data-view="result">还原结果</button>
+      <button class="chip" data-view="original">原图（混淆图）</button>
+      <button class="chip hidden" data-view="white">白底显影</button>
+      <button class="chip hidden" data-view="black">黑底显影</button>
+    </div>
+    <div id="stage" style="margin-top:14px"><canvas id="canvas"></canvas></div>
+    <div class="actions">
+      <button id="download" class="ghost">⬇️ 下载 PNG</button>
+      <button id="copyImg" class="ghost">📋 复制图片</button>
+    </div>
+    <p class="sub" id="resultMeta" style="margin-top:10px"></p>
+  </section>
+
+  <footer>
+    支持抗转发（免口令、扛压缩转发）与六种通用格式
+    （小番茄 / PicEncrypt 行列·行 / 行像素 / 逐像素 / 方块）、隐写封面提取、幻影坦克显影。<br>
+    混淆不是加密：知道算法与密钥的人都能还原，请勿用于保护真正敏感的内容。<br>
+    <a href="https://github.com/HellyW/flutter-image-obfuscator">混淆图 App（GitHub）</a>
+  </footer>
+</main>
+
+<script src="obfuscation.js"></script>
+<script>
+(function () {
+  'use strict';
+  var IO = window.ImageObfuscator;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var state = {
+    image: null,        // PixelImage 输入
+    fileName: '',
+    mode: 'auto',
+    algorithm: 'robust',
+    result: null,       // PixelImage 结果
+    candidates: [],
+    view: 'result',
+  };
+
+  // ---------------------------------------------------------- 算法 chips
+  var algoOrder = ['robust', 'tomato', 'picEncryptRowColumn', 'picEncryptRow',
+                   'rowPixel', 'perPixel', 'block'];
+  algoOrder.forEach(function (key) {
+    var btn = document.createElement('button');
+    btn.className = 'chip' + (key === state.algorithm ? ' on' : '');
+    btn.textContent = IO.ALGORITHMS[key].name;
+    btn.dataset.algorithm = key;
+    btn.addEventListener('click', function () {
+      state.algorithm = key;
+      syncAlgoUI();
+    });
+    $('algoRow').appendChild(btn);
+  });
+
+  function syncAlgoUI() {
+    Array.prototype.forEach.call($('algoRow').children, function (btn) {
+      btn.classList.toggle('on', btn.dataset.algorithm === state.algorithm);
+    });
+    var kind = IO.ALGORITHMS[state.algorithm].keyKind;
+    $('keyBox').classList.toggle('hidden', kind === 'none');
+    $('timesBox').classList.toggle('hidden', kind !== 'none');
+    $('keyLabel').textContent =
+      kind === 'logisticDecimal' ? '密钥（0–1 之间的小数）' : '密钥（任意字符串，可空）';
+    if (state.algorithm === 'robust') {
+      $('keyLabel').textContent = '密钥（参数通常藏在边框里自动提取，可留空/默认）';
+    }
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    Array.prototype.forEach.call($('modeRow').children, function (btn) {
+      btn.classList.toggle('on', btn.dataset.mode === mode);
+    });
+    $('manualBox').classList.toggle('hidden', mode !== 'manual');
+    syncRunButton();
+  }
+  Array.prototype.forEach.call($('modeRow').children, function (btn) {
+    btn.addEventListener('click', function () { setMode(btn.dataset.mode); });
+  });
+
+  function syncRunButton() {
+    var btn = $('run');
+    if (!state.image) {
+      btn.disabled = true;
+      btn.textContent = '先选择图片';
+      return;
+    }
+    btn.disabled = false;
+    btn.textContent = {
+      auto: '✨ 自动识别并还原',
+      manual: '还原图片',
+      stego: '提取隐藏图片',
+      phantom: '显影（白底 / 黑底）',
+    }[state.mode];
+  }
+
+  function setStatus(text, kind) {
+    var el = $('status');
+    el.textContent = text || '';
+    el.className = text ? kind || 'info' : '';
+    el.id = 'status';
+  }
+
+  // ---------------------------------------------------------- 选图
+  function loadFile(file) {
+    if (!file) return;
+    state.fileName = file.name || '粘贴的图片';
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        var ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0);
+        var data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        state.image = IO.makeImage(data.data, canvas.width, canvas.height);
+        $('fileMeta').textContent =
+          state.fileName + ' · ' + canvas.width + '×' + canvas.height;
+        setStatus('', '');
+        $('candidates').style.display = 'none';
+        syncRunButton();
+        run(); // 选图后直接按当前方式还原，少一步
+      } catch (e) {
+        setStatus('读取图片失败：' + e.message, 'err');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      setStatus('无法解码这张图片，文件可能已损坏或格式不受支持。', 'err');
+    };
+    img.src = url;
+  }
+
+  var drop = $('drop');
+  drop.addEventListener('click', function () { $('file').click(); });
+  drop.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') $('file').click();
+  });
+  $('file').addEventListener('change', function (e) {
+    loadFile(e.target.files[0]);
+    e.target.value = '';
+  });
+  ['dragenter', 'dragover'].forEach(function (name) {
+    drop.addEventListener(name, function (e) {
+      e.preventDefault();
+      drop.classList.add('over');
+    });
+  });
+  ['dragleave', 'drop'].forEach(function (name) {
+    drop.addEventListener(name, function (e) {
+      e.preventDefault();
+      drop.classList.remove('over');
+    });
+  });
+  drop.addEventListener('drop', function (e) {
+    var file = e.dataTransfer.files && e.dataTransfer.files[0];
+    loadFile(file);
+  });
+  document.addEventListener('paste', function (e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf('image/') === 0) {
+        loadFile(items[i].getAsFile());
+        return;
+      }
+    }
+  });
+
+  // ---------------------------------------------------------- 口令
+  function applyToken(text, quiet) {
+    var params = IO.decodeParamToken(text);
+    if (!params) {
+      if (!quiet && text.trim()) {
+        setStatus('没有识别到有效口令，请检查粘贴内容。', 'err');
+      }
+      return false;
+    }
+    state.algorithm = params.algorithm;
+    $('key').value =
+      IO.ALGORITHMS[params.algorithm].keyKind === 'logisticDecimal'
+        ? String(params.logisticKey)
+        : params.stringKey;
+    $('times').value = params.tomatoTimes;
+    syncAlgoUI();
+    setMode('manual');
+    setStatus(
+      '已应用口令参数：' + IO.ALGORITHMS[params.algorithm].name +
+        '。选图后点「还原图片」。',
+      'ok'
+    );
+    return true;
+  }
+  $('token').addEventListener('change', function (e) {
+    applyToken(e.target.value, false);
+  });
+  // 链接 ?p=<口令载荷> 自动填参数
+  var p = new URLSearchParams(location.search).get('p');
+  if (p) {
+    $('token').value = p;
+    applyToken(location.href, true);
+  }
+
+  // ---------------------------------------------------------- 还原
+  function currentOptions() {
+    return {
+      tomatoTimes: Math.max(1, parseInt($('times').value, 10) || 1),
+      logisticKey: parseFloat($('key').value),
+      stringKey: $('key').value,
+    };
+  }
+
+  function showResult(image, meta) {
+    state.result = image;
+    state.view = 'result';
+    syncViewUI();
+    drawToStage(image);
+    $('resultCard').style.display = 'block';
+    $('resultMeta').textContent = meta || '';
+    $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function drawToStage(image) {
+    var canvas = $('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    var ctx = canvas.getContext('2d');
+    ctx.putImageData(
+      new ImageData(
+        new Uint8ClampedArray(image.rgba),
+        image.width,
+        image.height
+      ),
+      0,
+      0
+    );
+  }
+
+  function decryptWith(candidate) {
+    return IO.processPixels(
+      state.image,
+      candidate.algorithm,
+      'decrypt',
+      candidate.options
+    );
+  }
+
+  function renderCandidates(outcome) {
+    state.candidates = outcome.ranked.slice(0, 5);
+    var list = $('candidateList');
+    list.innerHTML = '';
+    state.candidates.forEach(function (entry, index) {
+      var card = document.createElement('div');
+      card.className = 'cand' + (index === 0 ? ' on' : '');
+      if (entry.preview) {
+        var c = document.createElement('canvas');
+        c.width = entry.preview.width;
+        c.height = entry.preview.height;
+        c.getContext('2d').putImageData(
+          new ImageData(
+            new Uint8ClampedArray(entry.preview.rgba),
+            entry.preview.width,
+            entry.preview.height
+          ),
+          0,
+          0
+        );
+        card.appendChild(c);
+      }
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = entry.label;
+      var conf = document.createElement('div');
+      conf.className = 'conf';
+      conf.textContent = '置信 ' + entry.confidence + '%';
+      card.appendChild(name);
+      card.appendChild(conf);
+      card.addEventListener('click', function () {
+        Array.prototype.forEach.call(list.children, function (el) {
+          el.classList.remove('on');
+        });
+        card.classList.add('on');
+        try {
+          showResult(
+            decryptWith(entry.candidate),
+            entry.label + ' · 置信 ' + entry.confidence + '%'
+          );
+          setStatus('', '');
+        } catch (e) {
+          setStatus('还原失败：' + e.message, 'err');
+        }
+      });
+      list.appendChild(card);
+    });
+    $('candidates').style.display =
+      state.candidates.length > 1 ? 'block' : 'none';
+  }
+
+  function runAuto() {
+    var outcome = IO.recognizePixels(state.image);
+    renderCandidates(outcome);
+    var best = outcome.ranked[0];
+    var result = decryptWith(best.candidate);
+    showResult(
+      result,
+      best.label + ' · 置信 ' + best.confidence + '% · ' +
+        result.width + '×' + result.height
+    );
+    if (outcome.reliable) {
+      setStatus('识别成功：' + best.label + '。', 'ok');
+    } else {
+      setStatus(
+        '没有找到明显匹配：参数可能不在常用候选集内，或图片已被压缩/转码。' +
+          '已按最接近的候选（' + best.label + '）出图，可切换候选或手动选算法输密钥。',
+        'err'
+      );
+    }
+  }
+
+  function runManual() {
+    var result = IO.processPixels(
+      state.image,
+      state.algorithm,
+      'decrypt',
+      currentOptions()
+    );
+    $('candidates').style.display = 'none';
+    showResult(
+      result,
+      IO.ALGORITHMS[state.algorithm].name + ' · ' +
+        result.width + '×' + result.height
+    );
+    setStatus('还原完成。', 'ok');
+  }
+
+  function runStego() {
+    var extracted = IO.lsbExtract(state.image);
+    var blob = new Blob([extracted.payload], { type: 'image/png' });
+    var url = URL.createObjectURL(blob);
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        var ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0);
+        var data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        var hidden = IO.makeImage(data.data, canvas.width, canvas.height);
+        var note = '已提取隐藏图片';
+        if (extracted.flags & IO.LSB_FLAG_TOMATO) {
+          hidden = IO.processPixels(hidden, 'tomato', 'decrypt', {
+            tomatoTimes: 1,
+          });
+          note += '（藏前小番茄混淆已自动还原）';
+        }
+        $('candidates').style.display = 'none';
+        showResult(hidden, note + ' · ' + hidden.width + '×' + hidden.height);
+        setStatus(note + '。', 'ok');
+      } catch (e) {
+        setStatus('提取失败：' + e.message, 'err');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      setStatus('隐藏内容不是可解码的图片，可能已被压缩破坏。', 'err');
+    };
+    img.src = url;
+  }
+
+  function runPhantom() {
+    // 幻影坦克图本身带 alpha：白底/黑底合成即显影
+    $('candidates').style.display = 'none';
+    showResult(
+      IO.compositeOver(state.image, 255),
+      '幻影坦克显影：切换上方「白底显影 / 黑底显影」看两张图'
+    );
+    document.querySelector('[data-view="white"]').classList.remove('hidden');
+    document.querySelector('[data-view="black"]').classList.remove('hidden');
+    setView('white');
+    setStatus('已显影，切换白底/黑底查看。', 'ok');
+  }
+
+  function run() {
+    if (!state.image) return;
+    var btn = $('run');
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    setStatus('', '');
+    // 让按钮状态先画出来，再跑同步计算
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        try {
+          if (state.mode === 'auto') runAuto();
+          else if (state.mode === 'manual') runManual();
+          else if (state.mode === 'stego') runStego();
+          else runPhantom();
+        } catch (e) {
+          setStatus(e.message, 'err');
+        } finally {
+          syncRunButton();
+        }
+      }, 30);
+    });
+  }
+  $('run').addEventListener('click', run);
+
+  // ---------------------------------------------------------- 查看 / 下载
+  function setView(view) {
+    state.view = view;
+    syncViewUI();
+    if (!state.result && view !== 'original') return;
+    if (view === 'original' && state.image) drawToStage(state.image);
+    else if (view === 'white' && state.image) {
+      drawToStage(IO.compositeOver(state.image, 255));
+    } else if (view === 'black' && state.image) {
+      drawToStage(IO.compositeOver(state.image, 0));
+    } else if (state.result) drawToStage(state.result);
+    $('stage').className =
+      view === 'white' ? 'white' : view === 'black' ? 'black' : '';
+    $('stage').id = 'stage';
+  }
+  function syncViewUI() {
+    Array.prototype.forEach.call($('viewRow').children, function (btn) {
+      btn.classList.toggle('on', btn.dataset.view === state.view);
+    });
+  }
+  Array.prototype.forEach.call($('viewRow').children, function (btn) {
+    btn.addEventListener('click', function () { setView(btn.dataset.view); });
+  });
+
+  $('download').addEventListener('click', function () {
+    if (!state.result) return;
+    var canvas = document.createElement('canvas');
+    canvas.width = state.result.width;
+    canvas.height = state.result.height;
+    canvas.getContext('2d').putImageData(
+      new ImageData(
+        new Uint8ClampedArray(state.result.rgba),
+        state.result.width,
+        state.result.height
+      ),
+      0,
+      0
+    );
+    canvas.toBlob(function (blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'restored.png';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    }, 'image/png');
+  });
+
+  $('copyImg').addEventListener('click', function () {
+    if (!state.result || !navigator.clipboard || !window.ClipboardItem) {
+      setStatus('当前浏览器不支持复制图片，请用「下载 PNG」。', 'err');
+      return;
+    }
+    var canvas = $('canvas');
+    canvas.toBlob(function (blob) {
+      navigator.clipboard
+        .write([new ClipboardItem({ 'image/png': blob })])
+        .then(function () { setStatus('已复制到剪贴板。', 'ok'); })
+        .catch(function () {
+          setStatus('复制失败，请用「下载 PNG」。', 'err');
+        });
+    }, 'image/png');
+  });
+
+  syncAlgoUI();
+  syncRunButton();
+})();
+</script>
+</body>
+</html>
