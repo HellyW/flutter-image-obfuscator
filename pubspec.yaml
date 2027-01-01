@@ -46,6 +46,8 @@ dependencies:
   cross_file: ^0.3.5
   # App-private directory for the local history cache (offline only).
   path_provider: 2.1.7
+  # Pure-Dart QR encoder for web-decoder share links (offline only).
+  qr: 4.0.1
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

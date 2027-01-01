@@ -184,15 +184,52 @@ String encodeParamToken({
   return '$paramTokenPrefix${base64Url.encode(utf8.encode(payload))}';
 }
 
+/// Web decoder (GitHub Pages, static, all computation in the
+/// recipient's browser). The page source lives in web/ in this repo;
+/// a gh-pages branch mirrors it at the branch root for Pages hosting.
+const webDecoderUrl = 'https://hellyw.github.io/flutter-image-obfuscator/';
+
+/// Builds a web-decoder link. With [includeParams] the parameter
+/// token rides in the `?p=` query (base64url payload, prefix
+/// stripped) so the page pre-fills algorithm + key — the link then
+/// contains the key in plain sight and must only go to people the
+/// sender trusts. Without it, the recipient relies on the page's
+/// auto-recognition or types the key themselves.
+String buildWebDecoderLink({
+  required ProcessMode mode,
+  required ObfuscationAlgorithm algorithm,
+  required int tomatoTimes,
+  required double logisticKey,
+  required String stringKey,
+  bool includeParams = true,
+}) {
+  if (!includeParams) return webDecoderUrl;
+  final token = encodeParamToken(
+    mode: mode,
+    algorithm: algorithm,
+    tomatoTimes: tomatoTimes,
+    logisticKey: logisticKey,
+    stringKey: stringKey,
+  );
+  final payload = token.substring(paramTokenPrefix.length);
+  return '$webDecoderUrl?p=${Uri.encodeQueryComponent(payload)}';
+}
+
 /// Parses a 口令 found anywhere in [text] (so a pasted chat message
-/// containing the token works). Returns null when there is no valid
+/// containing the token works), or a web-decoder link carrying the
+/// token in its `?p=` query. Returns null when there is no valid
 /// token.
 ParamPreset? decodeParamToken(String text) {
-  final match = RegExp('${RegExp.escape(paramTokenPrefix)}([A-Za-z0-9_\\-=]+)')
+  var match = RegExp('${RegExp.escape(paramTokenPrefix)}([A-Za-z0-9_\\-=]+)')
       .firstMatch(text);
+  match ??= RegExp(r'[?&#]p=([A-Za-z0-9_\-=%]+)').firstMatch(text);
   if (match == null) return null;
   try {
-    var encoded = match.group(1)!;
+    var encoded = Uri.decodeQueryComponent(match.group(1)!);
+    final inner = RegExp(
+      '${RegExp.escape(paramTokenPrefix)}([A-Za-z0-9_\\-=]+)',
+    ).firstMatch(encoded);
+    if (inner != null) encoded = inner.group(1)!;
     // Tolerate stripped padding from chat apps.
     while (encoded.length % 4 != 0) {
       encoded += '=';

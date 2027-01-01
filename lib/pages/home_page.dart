@@ -21,6 +21,7 @@ import '../widgets/algorithm_preview.dart';
 import '../widgets/compare_slider.dart';
 import '../widgets/glass.dart';
 import '../widgets/pixel_morph.dart';
+import '../widgets/qr_code_view.dart';
 import 'history_page.dart';
 import 'playground_page.dart';
 
@@ -734,6 +735,117 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       _showMessage('分享失败：$e');
     }
+  }
+
+  /// Web-decoder share sheet: link + QR code so the recipient can
+  /// restore the image in a browser without installing the app.
+  /// The link optionally carries the parameters (key included).
+  Future<void> _showWebDecoderSheet(_Item item) async {
+    HapticFeedback.lightImpact();
+    final algorithm = item.appliedAlgorithm ?? _algorithm;
+    final options = item.appliedOptions ?? _readOptions();
+    if (options == null) return;
+    var includeParams = true;
+    await showGlassSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final link = buildWebDecoderLink(
+              // The recipient always restores, whatever we just did.
+              mode: ProcessMode.decrypt,
+              algorithm: algorithm,
+              tomatoTimes: options.tomatoTimes,
+              logisticKey: options.logisticKey,
+              stringKey: options.stringKey,
+              includeParams: includeParams,
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '网页解码链接',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: AppTokens.spaceSm),
+                Text(
+                  '对方不用装 App：打开链接选图，浏览器本地还原，图片不上传。'
+                  '${includeParams ? '当前链接带参数（含密钥明文），只发给信任的人。' : '当前链接不带参数，对方靠自动识别或手动输密钥。'}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.secondaryLabel(context),
+                  ),
+                ),
+                const SizedBox(height: AppTokens.spaceLg),
+                Center(child: QrCodeView(data: link)),
+                const SizedBox(height: AppTokens.spaceMd),
+                SelectableText(
+                  link,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '链接带参数（含密钥）',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ),
+                    Switch(
+                      value: includeParams,
+                      onChanged: (value) =>
+                          setSheetState(() => includeParams = value),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _actionChip(
+                        context,
+                        icon: Icons.content_copy_rounded,
+                        label: '复制链接',
+                        onTap: () async {
+                          await Clipboard.setData(ClipboardData(text: link));
+                          _showMessage(
+                            includeParams
+                                ? '链接已复制（含密钥明文）'
+                                : '链接已复制',
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: AppTokens.spaceSm),
+                    Expanded(
+                      child: _actionChip(
+                        context,
+                        icon: Icons.share_rounded,
+                        label: '分享链接',
+                        onTap: () async {
+                          try {
+                            await SharePlus.instance.share(
+                              ShareParams(
+                                text:
+                                    '混淆图网页解码（打开链接选图，浏览器本地还原）：$link',
+                              ),
+                            );
+                          } catch (e) {
+                            _showMessage('分享失败：$e');
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _saveAsFile(_Item item) async {
@@ -2254,6 +2366,12 @@ class _HomePageState extends State<HomePage> {
                 icon: Icons.drive_file_move_rounded,
                 label: '另存文件',
                 onTap: () => _saveAsFile(item),
+              ),
+              _actionChip(
+                context,
+                icon: Icons.qr_code_2_rounded,
+                label: '网页解码',
+                onTap: () => _showWebDecoderSheet(item),
               ),
             ],
           ),

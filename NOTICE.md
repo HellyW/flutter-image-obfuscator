@@ -49,3 +49,9 @@ UIGlassEffect，其他平台为 Flutter 毛玻璃回退）：
 - 上游项目：real_liquid_glass 0.3.0
 - 上游仓库：https://github.com/kiddo4/real_liquid_glass
 - 上游许可：MIT License，Copyright (c) 2026 Taiwo Olanrewaju
+
+网页解码链接的二维码由开源包 qr（纯 Dart 实现，本地生成）编码：
+
+- 上游项目：qr 4.0.1
+- 上游仓库：https://github.com/kevmoo/qr.dart
+- 上游许可：BSD 3-Clause License，Copyright (c) 2014, the Dart QR project authors

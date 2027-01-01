@@ -85,6 +85,37 @@ void main() {
       expect(parsed.stringKey, '密钥 with spaces & symbols!');
     });
 
+    test('web decoder link round-trips through ?p=', () {
+      final link = buildWebDecoderLink(
+        mode: ProcessMode.decrypt,
+        algorithm: ObfuscationAlgorithm.picEncryptRowColumn,
+        tomatoTimes: 1,
+        logisticKey: 0.114514,
+        stringKey: '0.666',
+      );
+      expect(link, startsWith('$webDecoderUrl?p='));
+      expect(link, isNot(contains(paramTokenPrefix)));
+      final parsed = decodeParamToken('打开这个链接还原：$link');
+      expect(parsed, isNotNull);
+      expect(parsed!.mode, ProcessMode.decrypt);
+      expect(parsed.algorithm, ObfuscationAlgorithm.picEncryptRowColumn);
+      expect(parsed.logisticKey, 0.114514);
+    });
+
+    test('web decoder link without params is the bare URL', () {
+      final link = buildWebDecoderLink(
+        mode: ProcessMode.decrypt,
+        algorithm: ObfuscationAlgorithm.robust,
+        tomatoTimes: 1,
+        logisticKey: 0.666,
+        stringKey: 'secret',
+        includeParams: false,
+      );
+      expect(link, webDecoderUrl);
+      expect(link, isNot(contains('secret')));
+      expect(decodeParamToken(link), isNull);
+    });
+
     test('invalid text returns null', () {
       expect(decodeParamToken('hello'), isNull);
       expect(decodeParamToken('IMGOBF1:not-base64!!'), isNull);
